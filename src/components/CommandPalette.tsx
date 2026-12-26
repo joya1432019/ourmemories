@@ -1,237 +1,281 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
+import { useEffect, useId, useState } from "react";
 import {
-  ArrowUpRight,
-  CalendarHeart,
-  Film,
+  BookOpen,
+  Clapperboard,
   FolderHeart,
-  Images,
-  LayoutDashboard,
+  Heart,
+  Image as ImageIcon,
+  Keyboard,
   Play,
+  Plus,
   Search,
   Settings,
   Trash2,
-  Upload,
-  X,
+  type LucideIcon,
 } from "lucide-react";
-import type { MediaItem } from "@/types/api";
-import { formatDate } from "@/lib/format";
+import type { AlbumSummary, MediaItem, MediaPage } from "@/types/api";
+import { api, errorMessage } from "@/lib/api-client";
+import { cn, displayName, plural } from "@/lib/format";
+import { applyChange, useMediaChanges } from "@/lib/media-bus";
+import { forgetViewed, readRecentlyViewed } from "@/lib/recently-viewed";
+import { Dialog } from "./Dialog";
+import { useMediaSurface } from "./MediaGrid";
+import { useDates } from "./TimeZone";
 
-const QUICK_ROUTES = [
-  { href: "/dashboard", label: "Sanctuary Dashboard", icon: LayoutDashboard },
-  { href: "/gallery", label: "Photo Gallery", icon: Images },
-  { href: "/videos", label: "Video Library", icon: Film },
-  { href: "/albums", label: "Albums", icon: FolderHeart },
-  { href: "/timeline", label: "Timeline & Milestones", icon: CalendarHeart },
-  { href: "/upload", label: "Upload Manager", icon: Upload },
-  { href: "/trash", label: "Trash & Recovery", icon: Trash2 },
-  { href: "/settings", label: "Settings & Vault", icon: Settings },
-];
+interface Option {
+  key: string;
+  group: string;
+  label: string;
+  detail?: string;
+  icon?: LucideIcon;
+  imageUrl?: string | null;
+  onImageError?: () => void;
+  isVideo?: boolean;
+  run: () => void;
+}
 
 export function CommandPalette({
   open,
   onClose,
+  onShowShortcuts,
 }: {
   open: boolean;
   onClose: () => void;
+  onShowShortcuts: () => void;
+}) {
+  // The viewer opens after the palette closes, so its items outlive the palette body.
+  const [viewing, setViewing] = useState<MediaItem[]>([]);
+  const surface = useMediaSurface({ items: viewing });
+
+  useMediaChanges((change) => {
+    setViewing((prev) => applyChange(prev, change));
+    if (change.kind === "remove") forgetViewed(change.ids);
+  });
+
+  return (
+    <>
+      <Dialog
+        open={open}
+        onClose={onClose}
+        title="Search"
+        hideTitle
+        className="h-[88dvh] sm:mb-auto sm:mt-[9vh] sm:h-auto sm:max-h-[70dvh] sm:max-w-xl"
+      >
+        <PaletteBody
+          onClose={onClose}
+          onShowShortcuts={onShowShortcuts}
+          onView={(items, item) => {
+            setViewing(items);
+            surface.open(item);
+          }}
+        />
+      </Dialog>
+      {surface.overlays}
+    </>
+  );
+}
+
+function PaletteBody({
+  onClose,
+  onShowShortcuts,
+  onView,
+}: {
+  onClose: () => void;
+  onShowShortcuts: () => void;
+  onView: (items: MediaItem[], item: MediaItem) => void;
 }) {
   const router = useRouter();
+  const dates = useDates();
+  const listId = useId();
   const [query, setQuery] = useState("");
-  const [results, setResults] = useState<MediaItem[]>([]);
-  const [searching, setSearching] = useState(false);
+  const [cursor, setCursor] = useState(0);
+  const [albums, setAlbums] = useState<AlbumSummary[]>([]);
+  const [recent, setRecent] = useState(readRecentlyViewed);
+  const [found, setFound] = useState<{ term: string; items: MediaItem[]; error?: string }>({
+    term: "",
+    items: [],
+  });
+  const term = query.trim();
+  const searching = term !== found.term;
 
   useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prev;
-    };
-  }, [open, onClose]);
+    api<{ items: AlbumSummary[] }>("/api/albums")
+      .then((data) => setAlbums(data.items))
+      .catch(() => undefined);
+  }, []);
 
   useEffect(() => {
-    if (!open) return;
-    const q = query.trim();
-    if (!q) return;
+    if (!term) return;
     const controller = new AbortController();
-    const timer = setTimeout(async () => {
-      setSearching(true);
-      try {
-        const res = await fetch(
-          `/api/media?search=${encodeURIComponent(q)}&limit=8`,
-          { signal: controller.signal }
-        );
-        if (res.ok) {
-          const data = (await res.json()) as { items: MediaItem[] };
-          setResults(data.items ?? []);
-        }
-      } catch {
-        // Ignore aborted searches
-      } finally {
-        setSearching(false);
-      }
+    const timer = setTimeout(() => {
+      api<MediaPage>(`/api/media?${new URLSearchParams({ search: term, limit: "24" })}`, {
+        signal: controller.signal,
+      })
+        .then((page) => setFound({ term, items: page.items }))
+        .catch((err) => {
+          if (!controller.signal.aborted) setFound({ term, items: [], error: errorMessage(err) });
+        });
     }, 180);
-
     return () => {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [query, open]);
+  }, [term]);
 
-  const navigate = (href: string) => {
+  const go = (href: string) => () => router.push(href);
+  const pages: Option[] = [
+    { label: "Add memories", icon: Plus, run: go("/upload") },
+    { label: "Photos", icon: ImageIcon, run: go("/gallery") },
+    { label: "Videos", icon: Clapperboard, run: go("/videos") },
+    { label: "Favorites", icon: Heart, run: go("/favorites") },
+    { label: "Albums", icon: FolderHeart, run: go("/albums") },
+    { label: "Our Story", icon: BookOpen, run: go("/timeline") },
+    { label: "Trash", icon: Trash2, run: go("/trash") },
+    { label: "Settings", icon: Settings, run: go("/settings") },
+    { label: "Keyboard shortcuts", icon: Keyboard, run: onShowShortcuts },
+  ].map((page) => ({ ...page, key: page.label, group: "Go to" }));
+
+  const mediaOption = (group: string, items: MediaItem[]) => (item: MediaItem): Option => ({
+    key: group + item.id,
+    group,
+    label: displayName(item.fileName),
+    detail: dates.date(item.capturedAt ?? item.createdAt),
+    imageUrl: item.thumbnailUrl,
+    isVideo: item.mediaType === "video",
+    run: () => onView(items, item),
+  });
+
+  const matches = (text: string) => text.toLowerCase().includes(term.toLowerCase());
+  const photos = found.items.filter((m) => m.mediaType === "photo");
+  const videos = found.items.filter((m) => m.mediaType === "video");
+  const options: Option[] = term
+    ? [
+        ...albums.filter((a) => matches(`${a.name} ${a.description ?? ""}`)).map(
+          (album): Option => ({
+            key: album.id,
+            group: "Albums",
+            label: album.name,
+            detail: plural(album.itemCount, "memory", "memories"),
+            imageUrl: album.coverUrl,
+            icon: FolderHeart,
+            run: go(`/albums/${album.id}`),
+          })
+        ),
+        ...photos.map(mediaOption("Photos", photos)),
+        ...videos.map(mediaOption("Videos", videos)),
+        ...pages.filter((p) => matches(p.label)),
+      ]
+    : [
+        ...recent.map((item) => ({
+          ...mediaOption("Recently viewed", recent)(item),
+          // Gone since it was viewed, probably deleted on the other device.
+          onImageError: () => {
+            forgetViewed([item.id]);
+            setRecent(readRecentlyViewed());
+          },
+        })),
+        ...pages,
+      ];
+
+  const active = Math.min(cursor, options.length - 1);
+  const choose = (option?: Option) => {
+    if (!option) return;
     onClose();
-    setQuery("");
-    setResults([]);
-    router.push(href);
+    option.run();
   };
 
-  const filteredRoutes = query.trim()
-    ? QUICK_ROUTES.filter((r) =>
-        r.label.toLowerCase().includes(query.trim().toLowerCase())
-      )
-    : QUICK_ROUTES;
-
-  const shownResults = query.trim() ? results : [];
-
   return (
-    <AnimatePresence>
-      {open && (
-        <div
-          className="fixed inset-0 z-[100] flex items-start justify-center px-3 pt-16 sm:pt-24"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Quick search and navigation"
-        >
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={onClose}
-            className="absolute inset-0 bg-black/78 backdrop-blur-md"
-          />
+    <>
+      <div className="flex items-center gap-3 px-5 shadow-[0_1px_0_var(--line)]">
+        <Search className="size-5 shrink-0 text-ink-3" />
+        <input
+          data-autofocus
+          role="combobox"
+          aria-expanded="true"
+          aria-controls={listId}
+          aria-activedescendant={options[active] ? `${listId}-${active}` : undefined}
+          aria-label="Search photos, videos and albums"
+          placeholder="Search photos, videos and albums"
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setCursor(0);
+          }}
+          onKeyDown={(e) => {
+            const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+            if (step && options.length) {
+              e.preventDefault();
+              setCursor((active + step + options.length) % options.length);
+            } else if (e.key === "Enter") {
+              e.preventDefault();
+              choose(options[active]);
+            }
+          }}
+          className="h-15 min-w-0 flex-1 bg-transparent text-base placeholder:text-ink-3 focus-visible:outline-none"
+        />
+        <button type="button" className="btn -mr-2 text-ink-2 sm:hidden" onClick={onClose}>
+          Cancel
+        </button>
+      </div>
 
-          <motion.div
-            initial={{ opacity: 0, y: -12, scale: 0.96 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -10, scale: 0.96 }}
-            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-            className="glass-panel-gold relative z-10 flex max-h-[75vh] w-full max-w-xl flex-col overflow-hidden rounded-3xl shadow-2xl"
-          >
-            <div className="flex items-center gap-3 border-b border-cream/10 px-5 py-4">
-              <Search className="h-4 w-4 shrink-0 text-gold" />
-              <input
-                type="search"
-                autoFocus
-                value={query}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setQuery(val);
-                  if (!val.trim()) setResults([]);
-                }}
-                placeholder="Search memories by name or jump anywhere..."
-                className="w-full bg-transparent text-sm text-cream placeholder:text-stone-warm focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Close search"
-                className="rounded-lg p-1.5 text-stone-warm transition hover:bg-cream/8 hover:text-cream"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="overflow-y-auto p-3">
-              {query.trim() && (
-                <div className="mb-3">
-                  <p className="px-3 pb-1.5 text-[10px] font-medium uppercase tracking-[0.2em] text-gold">
-                    {searching ? "Searching Vault..." : "Matching Memories"}
-                  </p>
-                  {shownResults.length === 0 && !searching ? (
-                    <p className="px-3 py-3 text-xs text-stone-warm">
-                      No matching photos or videos found.
-                    </p>
-                  ) : (
-                    <div className="space-y-1">
-                      {shownResults.map((item) => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() =>
-                            navigate(
-                              `${item.mediaType === "video" ? "/videos" : "/gallery"}?search=${encodeURIComponent(item.fileName)}`
-                            )
-                          }
-                          className="flex w-full items-center gap-3 rounded-2xl px-3 py-2 text-left transition hover:bg-cream/8"
-                        >
-                          <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded-lg border border-cream/10 bg-obsidian">
-                            <img
-                              src={item.thumbnailUrl}
-                              alt=""
-                              className="h-full w-full object-cover"
-                            />
-                            {item.mediaType === "video" && (
-                              <Play className="absolute bottom-1 right-1 h-2.5 w-2.5 fill-cream text-cream" />
-                            )}
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-sm text-cream">
-                              {item.fileName}
-                            </p>
-                            <p className="text-[11px] text-stone-warm">
-                              {formatDate(item.capturedAt || item.createdAt)} ·{" "}
-                              {item.uploadedBy.displayName}
-                            </p>
-                          </div>
-                          <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-stone-warm" />
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
+      <div id={listId} role="listbox" aria-label="Results" className="min-h-0 flex-1 overflow-y-auto p-2.5">
+        {options.map((option, i) => (
+          <div key={option.key} role="presentation">
+            {option.group !== options[i - 1]?.group && (
+              <p className="px-3 pb-1 pt-3 text-sm text-ink-3">{option.group}</p>
+            )}
+            <button
+              type="button"
+              role="option"
+              tabIndex={-1}
+              id={`${listId}-${i}`}
+              aria-selected={i === active}
+              ref={(el) => {
+                if (i === active) el?.scrollIntoView({ block: "nearest" });
+              }}
+              onPointerMove={() => i !== active && setCursor(i)}
+              onClick={() => choose(option)}
+              className={cn(
+                "flex w-full items-center gap-3.5 rounded-lg px-3 py-2 text-left",
+                i === active && "bg-ink/8"
               )}
-
-              <div>
-                <p className="px-3 pb-1.5 text-[10px] font-medium uppercase tracking-[0.2em] text-stone-warm">
-                  Jump To
-                </p>
-                <div className="space-y-0.5">
-                  {filteredRoutes.map((r) => {
-                    const Icon = r.icon;
-                    return (
-                      <button
-                        key={r.href}
-                        type="button"
-                        onClick={() => navigate(r.href)}
-                        className="flex w-full items-center justify-between rounded-2xl px-3 py-2.5 text-left text-sm text-cream-muted transition hover:bg-burgundy-deep/55 hover:text-cream"
-                      >
-                        <span className="flex items-center gap-3">
-                          <Icon className="h-4 w-4 text-gold/80" />
-                          <span>{r.label}</span>
-                        </span>
-                        <ArrowUpRight className="h-3.5 w-3.5 text-stone-warm" />
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-
-            <div className="hidden items-center justify-between border-t border-cream/8 px-5 py-2.5 text-[10px] text-stone-warm sm:flex">
-              <span>Press Esc to close</span>
-              <span>⌘K / Ctrl+K anytime</span>
-            </div>
-          </motion.div>
-        </div>
-      )}
-    </AnimatePresence>
+            >
+              {option.imageUrl ? (
+                <span className="relative size-10 shrink-0 overflow-hidden rounded-[3px] bg-ink/8">
+                  <img
+                    src={option.imageUrl}
+                    alt=""
+                    className="size-full object-cover"
+                    onError={option.onImageError}
+                  />
+                  {option.isVideo && (
+                    <Play className="absolute inset-0 m-auto size-4 fill-white text-white drop-shadow" />
+                  )}
+                </span>
+              ) : (
+                option.icon && (
+                  <span className="grid size-10 shrink-0 place-items-center text-ink-2">
+                    <option.icon className="size-[1.15rem]" strokeWidth={1.6} />
+                  </span>
+                )
+              )}
+              <span className="min-w-0 flex-1 truncate">{option.label}</span>
+              <span className="shrink-0 text-sm text-ink-3">{option.detail}</span>
+            </button>
+          </div>
+        ))}
+        {term && !searching && options.length === 0 && (
+          <p role="status" className="px-3 py-10 text-center text-ink-2">
+            {found.error ?? `Nothing matches “${term}”. Search looks at file and album names.`}
+          </p>
+        )}
+        {term && searching && options.length === 0 && (
+          <div className="skeleton m-3 h-10" aria-label="Searching" />
+        )}
+      </div>
+    </>
   );
 }

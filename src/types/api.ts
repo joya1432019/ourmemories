@@ -7,7 +7,6 @@ export interface ClientUser {
 
 export interface MediaItem {
   id: string;
-  driveFileId: string;
   fileName: string;
   mimeType: string;
   fileSize: number;
@@ -36,6 +35,8 @@ export interface AlbumSummary {
   description: string | null;
   coverMediaId: string | null;
   coverUrl: string | null;
+  /** Up to two further images, shown behind the cover. */
+  previewUrls: string[];
   itemCount: number;
   createdAt: string;
   updatedAt: string;
@@ -53,25 +54,36 @@ export interface SpecialDateItem {
 export interface DriveStatusPayload {
   configured: boolean;
   connected: boolean;
-  ownerEmail: string | null;
-  accountEmail: string | null;
   canManageStorage: boolean;
-  scope: string | null;
-  folders: {
-    rootFolderId: string;
-    photosFolderId: string;
-    videosFolderId: string;
-    albumsFolderId: string;
-    thumbnailsFolderId: string;
-  } | null;
+  /** Only sent to the account that manages storage. */
+  ownerEmail: string | null;
   quota: {
     limit: number | null;
     usage: number | null;
-    usageInDrive: number | null;
     usageInDriveTrash: number | null;
   } | null;
   error: string | null;
-  updatedAt: string | null;
+}
+
+export interface MediaPage {
+  items: MediaItem[];
+  total: number;
+  hasMore: boolean;
+}
+
+export interface MediaMonth {
+  /** YYYY-MM in the viewer's time zone. */
+  month: string;
+  count: number;
+  coverUrl: string;
+}
+
+export interface SessionInfo {
+  id: string;
+  device: string;
+  lastSeenAt: string;
+  createdAt: string;
+  current: boolean;
 }
 
 export interface ActivityItem {
@@ -93,7 +105,6 @@ export interface UploaderBreakdownItem {
 
 export interface TrashedMediaItem {
   id: string;
-  driveFileId: string;
   fileName: string;
   mimeType: string;
   fileSize: number;

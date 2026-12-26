@@ -2,7 +2,9 @@ import { NextResponse } from "next/server";
 import { requireApiSession } from "@/lib/auth";
 import { logger } from "@/lib/logger";
 import { listMediaItems } from "@/lib/media-queries";
-import { isUuid } from "@/lib/validation";
+import { SORTS } from "@/lib/prefs";
+import { getPrefs } from "@/lib/prefs-server";
+import { isUuid, parseDay } from "@/lib/validation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,34 +18,31 @@ export async function GET(req: Request) {
   const type =
     typeParam === "photo" || typeParam === "video" ? typeParam : "all";
 
-  const sortParam = url.searchParams.get("sort");
-  const sort =
-    sortParam === "oldest" ||
-    sortParam === "name_asc" ||
-    sortParam === "name_desc" ||
-    sortParam === "size_desc" ||
-    sortParam === "captured_desc"
-      ? sortParam
-      : "newest";
+  const sort = SORTS.find((s) => s === url.searchParams.get("sort"));
 
-  const albumIdParam = url.searchParams.get("albumId");
-  if (albumIdParam && !isUuid(albumIdParam)) {
+  const albumId = url.searchParams.get("albumId") ?? undefined;
+  const excludeAlbumId = url.searchParams.get("excludeAlbumId") ?? undefined;
+  if ((albumId && !isUuid(albumId)) || (excludeAlbumId && !isUuid(excludeAlbumId))) {
     return NextResponse.json({ error: "Invalid album ID." }, { status: 400 });
   }
 
-  const page = Number(url.searchParams.get("page") ?? "1");
-  const limit = Number(url.searchParams.get("limit") ?? "24");
+  const count = (name: string) => Number(url.searchParams.get(name)) || undefined;
 
   try {
+    const { timeZone } = await getPrefs();
     const result = await listMediaItems({
       userId: session.userId,
       type,
       search: url.searchParams.get("search") ?? undefined,
       sort,
       favoritesOnly: url.searchParams.get("favorites") === "true",
-      albumId: albumIdParam ?? undefined,
-      page: Number.isFinite(page) ? page : 1,
-      limit: Number.isFinite(limit) ? limit : 24,
+      albumId,
+      excludeAlbumId,
+      from: parseDay(url.searchParams.get("from")),
+      to: parseDay(url.searchParams.get("to")),
+      timeZone,
+      offset: count("offset"),
+      limit: count("limit"),
     });
     return NextResponse.json(result);
   } catch (err) {

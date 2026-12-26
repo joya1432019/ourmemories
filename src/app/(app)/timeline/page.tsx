@@ -1,26 +1,48 @@
 import { requirePageSession } from "@/lib/auth";
-import {
-  listAlbumsWithStats,
-  listMediaItems,
-  listSpecialDates,
-} from "@/lib/media-queries";
+import { monthRange } from "@/lib/format";
+import { listMediaItems, listMediaMonths, listSpecialDates } from "@/lib/media-queries";
+import { getPrefs } from "@/lib/prefs-server";
+import { parseDay } from "@/lib/validation";
 import { TimelineClient } from "@/components/TimelineClient";
 
 export const dynamic = "force-dynamic";
+export const metadata = { title: "Our Story" };
 
-export default async function TimelinePage() {
-  const session = await requirePageSession();
-  const [media, specialDates, albums] = await Promise.all([
-    listMediaItems({ userId: session.userId, type: "all", limit: 60, page: 1 }),
+export default async function TimelinePage({
+  searchParams,
+}: {
+  searchParams: Promise<{ by?: string | string[]; month?: string | string[] }>;
+}) {
+  const [session, { timeZone }, params] = await Promise.all([
+    requirePageSession(),
+    getPrefs(),
+    searchParams,
+  ]);
+  const by = params.by === "added" ? "added" : "taken";
+  const month =
+    by === "taken" && typeof params.month === "string" && parseDay(`${params.month}-01`)
+      ? params.month
+      : "";
+
+  const [initial, months, specialDates] = await Promise.all([
+    listMediaItems({
+      userId: session.userId,
+      sort: by === "added" ? "newest" : "captured_desc",
+      to: month ? monthRange(month).to : undefined,
+      timeZone,
+    }),
+    listMediaMonths({ timeZone }),
     listSpecialDates(),
-    listAlbumsWithStats(),
   ]);
 
   return (
     <TimelineClient
-      initialMedia={media.items}
-      initialSpecialDates={specialDates}
-      albums={albums}
+      key={by + month}
+      initial={initial}
+      months={months}
+      specialDates={specialDates}
+      by={by}
+      month={month}
     />
   );
 }

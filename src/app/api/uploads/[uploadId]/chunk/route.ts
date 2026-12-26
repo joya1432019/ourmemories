@@ -223,7 +223,6 @@ export async function PUT(
       completed: true,
       bytesCommitted: Number(uploadSession.fileSize),
       mediaId: savedMedia,
-      driveFileId: driveFile.id,
     });
   } catch (err) {
     if (err instanceof DriveApiError) {

@@ -41,7 +41,14 @@ export async function GET(
     const rangeHeader = req.headers.get("range");
     const driveRes = await streamDriveFile(row.driveFileId, rangeHeader);
 
-    if (!driveRes.ok && driveRes.status !== 206) {
+    if (driveRes.status === 416) {
+      return new Response(null, {
+        status: 416,
+        headers: { "Content-Range": `bytes */${row.fileSize}` },
+      });
+    }
+
+    if (!driveRes.ok) {
       return NextResponse.json(
         { error: "Unable to stream media from Google Drive." },
         { status: driveRes.status === 404 ? 404 : 502 }

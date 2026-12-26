@@ -6,7 +6,7 @@ A private, production-ready **two-user** photo and video cloud library built wit
 - **Zero public Drive access** — all files live in a private `OUR_MEMORIES_STORAGE` folder in a **dedicated** Google account. All previews, video streams, thumbnails, and downloads are proxied through authenticated server-side API routes.
 - **Vercel-safe resumable uploads** — files upload in **3 MiB** chunks (`12 × 256 KiB`) through authenticated endpoints so large videos bypass Vercel's 4.5 MB request body limit without ever exposing Google OAuth tokens or resumable URIs.
 - **Zero-buffer video streaming** — HTTP `Range` requests stream directly from Google Drive API v3 (`206 Partial Content`) with playback seeking.
-- **Safe deletion** — deleting media moves the corresponding file to **Google Drive Trash** (recoverable for 30 days). Deleting an album never deletes its media.
+- **Safe deletion** — deleting media moves the corresponding file to **Google Drive Trash** (recoverable for 30 days). An item that is already in Trash can be erased for good after an explicit confirmation. Deleting an album never deletes its media.
 
 ---
 
@@ -16,18 +16,21 @@ A private, production-ready **two-user** photo and video cloud library built wit
 src/
   app/
     (app)/                    # Session-gated application pages
-      dashboard/              # Overview, stats, Drive quota, featured & activity
-      gallery/                # Responsive photo masonry, search, filters, lightbox
-      videos/                 # Video library, thumbnails, Range-streamed player
+      dashboard/              # Hero memory, on this day, recent, albums, activity, storage
+      gallery/                # Photos: masonry/grid/compact, search, filters, multi-select
+      videos/                 # Video library, Range-streamed player
+      favorites/              # The signed-in user's favorites
       albums/ & albums/[id]/  # Create, rename, cover picker, add/remove, safe delete
-      timeline/               # Grouped by month/year + special dates
+      timeline/               # "Our Story": year/month/day + special dates
       upload/                 # Multi-file drag-and-drop resumable upload manager
-      settings/               # Password change, logout, Google Drive OAuth & quota
+      trash/                  # Restore or permanently delete
+      settings/               # Name, theme, sessions, password, Google Drive & quota
     api/
-      auth/                   # login, logout, me, password (rate-limited, CSRF)
+      auth/                   # login, logout, me, password, sessions/[id] (rate-limited, CSRF)
       drive/                  # status, oauth/start, oauth/callback, disconnect
       uploads/                # init, [uploadId]/chunk, status, thumbnail, cancel
       media/                  # list, [id] (GET/PATCH/DELETE Trash), stream, download, thumbnail, favorite
+      trash/                  # list, [id] DELETE (permanent, only from Trash)
       albums/                 # CRUD + [id]/media add/remove
       special-dates/          # Timeline milestones CRUD
       dashboard/              # Summary metrics
@@ -48,11 +51,15 @@ src/
     validation.ts             # MIME allowlist, magic-byte sniffing, UUID/filename checks
     media-client.ts           # Client EXIF parser, Canvas thumbnails, XHR chunk uploader
     logger.ts                 # Structured JSON logger with secret redaction
+    media-bus.ts              # Keeps every open list in step after an edit
+    prefs.ts                  # Theme, layout, sort and time zone cookies
+    upload-file.ts            # Client checks, chunked upload, resume
 scripts/
   provision-users.ts          # CLI to create/update the two authorized accounts
   drive-bootstrap.ts          # Optional CLI bootstrap from GOOGLE_REFRESH_TOKEN
 tests/
   security-and-validation.test.ts
+  library.test.ts
 ```
 
 ---
@@ -156,7 +163,7 @@ Live end-to-end checklist (execute against your real PostgreSQL DB + dedicated G
 | Scenario | Description |
 |---|---|
 | Test 1 | User 1 logs in and uploads 20 images → verify all 20 appear inside `OUR_MEMORIES_STORAGE/Photos/`. |
-| Test 2 | User 1 deletes 2 images → verify both move to Google Drive Trash (not permanently deleted). |
+| Test 2 | User 1 deletes 2 images → verify both move to Google Drive Trash (not permanently deleted), and that **Delete forever** in `/trash` then erases one after confirmation. |
 | Test 3 | User 2 logs in → verify User 2 sees the remaining 18 shared images. |
 | Test 4 | User 2 uploads 5 videos → verify all 5 save inside `OUR_MEMORIES_STORAGE/Videos/`. |
 | Test 5 | User 1 plays and seeks through those videos in `/videos`. |
@@ -164,4 +171,4 @@ Live end-to-end checklist (execute against your real PostgreSQL DB + dedicated G
 | Test 7 | Unauthenticated third party calls `/api/media`, `/api/albums`, `/api/drive/status` → verify HTTP `401`. |
 | Test 8 | Logged-out browser requests `/api/media/<uuid>/stream` or `/download` → verify HTTP `401`. |
 | Test 9 | Authenticated user sends `DELETE /api/media/1FakeDriveId` or nonexistent UUID → verify HTTP `400` / `404`. |
-| Test 10 | Interrupt a multi-chunk video upload (toggle network offline mid-upload) → click **Retry** and verify resumption from committed byte offset via `/api/uploads/[uploadId]/status`. |
+| Test 10 | Interrupt a multi-chunk video upload (toggle network offline mid-upload) → click **Try again** and verify resumption from committed byte offset via `/api/uploads/[uploadId]/status`. |

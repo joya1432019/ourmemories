@@ -1,55 +1,49 @@
 import type { Metadata, Viewport } from "next";
-import { Cormorant_Garamond, Plus_Jakarta_Sans } from "next/font/google";
+import { Geist, Newsreader } from "next/font/google";
+import { getPrefs } from "@/lib/prefs-server";
 import "./globals.css";
 
-const cormorant = Cormorant_Garamond({
+const newsreader = Newsreader({
   subsets: ["latin"],
-  weight: ["300", "400", "500", "600", "700"],
   style: ["normal", "italic"],
-  variable: "--font-cormorant",
-  display: "swap",
+  axes: ["opsz"],
+  variable: "--font-newsreader",
 });
 
-const plusJakarta = Plus_Jakarta_Sans({
+const geist = Geist({
   subsets: ["latin"],
-  weight: ["300", "400", "500", "600", "700"],
-  variable: "--font-plus-jakarta",
-  display: "swap",
+  variable: "--font-geist",
 });
 
 export const viewport: Viewport = {
-  themeColor: "#070506",
-  width: "device-width",
-  initialScale: 1,
+  themeColor: "#0f0d0d",
   viewportFit: "cover",
 };
 
 export const metadata: Metadata = {
-  title: "Our Memories — Private Digital Sanctuary",
-  description:
-    "A private two-user photo and video sanctuary backed by encrypted PostgreSQL metadata and private Google Drive storage.",
+  title: { default: "Our Memories", template: "%s · Our Memories" },
+  description: "A private place for the two of us.",
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",
     title: "Our Memories",
   },
-  robots: {
-    index: false,
-    follow: false,
-    nocache: true,
-  },
+  robots: { index: false, follow: false, nocache: true },
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
+  const { theme } = await getPrefs();
   return (
-    <html lang="en" className={`${cormorant.variable} ${plusJakarta.variable}`}>
-      <body className="bg-obsidian text-cream antialiased selection:bg-burgundy/60 selection:text-cream">
-        {children}
-      </body>
+    <html
+      lang="en"
+      data-theme={theme}
+      className={`${newsreader.variable} ${geist.variable}`}
+    >
+      <body>{children}</body>
     </html>
   );
 }

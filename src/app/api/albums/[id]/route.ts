@@ -37,15 +37,12 @@ export async function GET(
     }
 
     const url = new URL(req.url);
-    const page = Number(url.searchParams.get("page") ?? "1");
-    const limit = Number(url.searchParams.get("limit") ?? "36");
 
     const mediaList = await listMediaItems({
       userId: session.userId,
       albumId: id,
-      page: Number.isFinite(page) ? page : 1,
-      limit: Number.isFinite(limit) ? limit : 36,
-      sort: "newest",
+      offset: Number(url.searchParams.get("offset")) || undefined,
+      limit: Number(url.searchParams.get("limit")) || undefined,
     });
 
     return NextResponse.json({

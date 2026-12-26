@@ -188,13 +188,36 @@ describe("Static security & architectural invariants", () => {
     assert.ok(sql.includes("album_id UUID REFERENCES albums(id) ON DELETE SET NULL"));
   });
 
-  it("moves files to Google Drive Trash rather than calling permanent delete", async () => {
-    const driveCode = await readFile(
-      path.join(process.cwd(), "src/lib/drive.ts"),
-      "utf8"
+  it("only trashes from the library, and erases only what is already in Trash", async () => {
+    const read = (file: string) => readFile(path.join(process.cwd(), file), "utf8");
+    assert.ok((await read("src/lib/drive.ts")).includes("trashed: true"));
+
+    const mediaRoute = await read("src/app/api/media/[id]/route.ts");
+    assert.equal(/deleteDriveFileForever|\.delete\(media\)/.test(mediaRoute), false);
+
+    const trashRoute = await read("src/app/api/trash/[id]/route.ts");
+    assert.ok(trashRoute.includes("isNotNull(media.deletedAt)"));
+    assert.ok(trashRoute.includes("verifyCsrf(req)"));
+    assert.ok(trashRoute.includes("requireApiSession(req)"));
+    // A failed Drive call must leave the row behind, so the item stays recoverable.
+    assert.ok(
+      trashRoute.indexOf("await deleteDriveFileForever(existing.driveFileId)") <
+        trashRoute.indexOf("db.delete(media)")
     );
-    assert.ok(driveCode.includes("trashed: true"));
-    assert.equal(driveCode.includes("drive.files.delete"), false);
+  });
+
+  it("checks the session in every API route except sign-in, sign-out and health", async () => {
+    const { globSync } = await import("node:fs");
+    const open = ["auth/login", "auth/logout", "health"].map((r) => `src/app/api/${r}/route.ts`);
+    const routes = globSync("src/app/api/**/route.ts").filter((r) => !open.includes(r));
+    assert.ok(routes.length > 20);
+    for (const route of routes) {
+      const code = await readFile(route, "utf8");
+      const handlers = code.match(/export async function (GET|POST|PUT|PATCH|DELETE)/g) ?? [];
+      const checks =
+        code.match(/await (requireApiSession|getSessionFromRequest|getCurrentSession)\(/g) ?? [];
+      assert.ok(checks.length >= handlers.length, `${route} has a handler without a session check`);
+    }
   });
 
   it("exposes no public signup or registration routes", async () => {

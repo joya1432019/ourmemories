@@ -5,6 +5,7 @@ import { oauthCredentials } from "@/db/schema";
 import { decryptSecret, encryptSecret } from "./crypto";
 import { getGoogleOAuthConfig } from "./env";
 import { logger } from "./logger";
+import type { DriveStatusPayload } from "@/types/api";
 
 export const OAUTH_RECORD_ID = "google_drive_primary";
 
@@ -20,24 +21,6 @@ export interface DriveFolderMap {
   videosFolderId: string;
   albumsFolderId: string;
   thumbnailsFolderId: string;
-}
-
-export interface DriveConnectionStatus {
-  configured: boolean;
-  connected: boolean;
-  ownerEmail: string | null;
-  accountEmail: string | null;
-  canManageStorage: boolean;
-  scope: string | null;
-  folders: DriveFolderMap | null;
-  quota: {
-    limit: number | null;
-    usage: number | null;
-    usageInDrive: number | null;
-    usageInDriveTrash: number | null;
-  } | null;
-  error: string | null;
-  updatedAt: string | null;
 }
 
 export class DriveNotConnectedError extends Error {
@@ -429,101 +412,47 @@ export async function getEnsureFolders(): Promise<{
 
 export async function getDriveConnectionStatus(
   canManageStorage = false
-): Promise<DriveConnectionStatus> {
+): Promise<DriveStatusPayload> {
   const { isConfigured, ownerEmail } = getGoogleOAuthConfig();
-  let creds;
+  const disconnected: DriveStatusPayload = {
+    configured: isConfigured,
+    connected: false,
+    canManageStorage,
+    ownerEmail: canManageStorage ? ownerEmail : null,
+    quota: null,
+    error: null,
+  };
   try {
-    creds = await getStoredCredentials();
+    if (!(await getStoredCredentials())) return disconnected;
   } catch (err) {
     logger.error("drive.status_db_error", { error: err });
-    return {
-      configured: isConfigured,
-      connected: false,
-      ownerEmail,
-      accountEmail: null,
-      canManageStorage,
-      scope: null,
-      folders: null,
-      quota: null,
-      error: "Database unavailable while checking storage status.",
-      updatedAt: null,
-    };
+    return { ...disconnected, error: "Storage status is unavailable right now." };
   }
-
-  if (!creds) {
-    return {
-      configured: isConfigured,
-      connected: false,
-      ownerEmail,
-      accountEmail: null,
-      canManageStorage,
-      scope: null,
-      folders: null,
-      quota: null,
-      error: null,
-      updatedAt: null,
-    };
-  }
-
-  const folders: DriveFolderMap | null =
-    creds.rootFolderId &&
-    creds.photosFolderId &&
-    creds.videosFolderId &&
-    creds.albumsFolderId &&
-    creds.thumbnailsFolderId
-      ? {
-          rootFolderId: creds.rootFolderId,
-          photosFolderId: creds.photosFolderId,
-          videosFolderId: creds.videosFolderId,
-          albumsFolderId: creds.albumsFolderId,
-          thumbnailsFolderId: creds.thumbnailsFolderId,
-        }
-      : null;
 
   try {
-    const ctx = await getAuthenticatedDriveContext();
+    const { drive } = await getAuthenticatedDriveContext();
     const about = await withDriveRetry(
       "about.quota",
-      () => ctx.drive.about.get({ fields: "user(emailAddress),storageQuota" }),
+      () => drive.about.get({ fields: "storageQuota" }),
       2
     );
     const q = about.data.storageQuota;
     return {
-      configured: isConfigured,
+      ...disconnected,
       connected: true,
-      ownerEmail,
-      accountEmail: about.data.user?.emailAddress ?? creds.accountEmail,
-      canManageStorage,
-      scope: creds.scope,
-      folders,
       quota: q
         ? {
             limit: q.limit ? Number(q.limit) : null,
             usage: q.usage ? Number(q.usage) : null,
-            usageInDrive: q.usageInDrive ? Number(q.usageInDrive) : null,
-            usageInDriveTrash: q.usageInDriveTrash
-              ? Number(q.usageInDriveTrash)
-              : null,
+            usageInDriveTrash: q.usageInDriveTrash ? Number(q.usageInDriveTrash) : null,
           }
         : null,
-      error: null,
-      updatedAt: creds.updatedAt.toISOString(),
     };
   } catch (err) {
     return {
-      configured: isConfigured,
-      connected: false,
-      ownerEmail,
-      accountEmail: creds.accountEmail,
-      canManageStorage,
-      scope: creds.scope,
-      folders,
-      quota: null,
+      ...disconnected,
       error:
-        err instanceof Error
-          ? err.message
-          : "Unable to reach Google Drive right now.",
-      updatedAt: creds.updatedAt.toISOString(),
+        err instanceof DriveApiError ? err.message : "Google Drive can't be reached right now.",
     };
   }
 }
@@ -794,8 +723,10 @@ export async function streamDriveFile(
   }, 3);
 }
 
+/** Google-rendered preview, `size` px on its long edge. Covers HEIC, which browsers can't decode. */
 export async function fetchDriveThumbnailFallback(
-  driveFileId: string
+  driveFileId: string,
+  size: number
 ): Promise<Response | null> {
   const { accessToken, drive } = await getAuthenticatedDriveContext();
   const meta = await withDriveRetry(
@@ -805,16 +736,16 @@ export async function fetchDriveThumbnailFallback(
   );
   const link = meta.data.thumbnailLink;
   if (!link) return null;
-  const response = await fetch(link, {
-    headers: { Authorization: `Bearer ${accessToken}` },
-  });
-  if (!response.ok) return null;
-  return response;
+  const headers = { Authorization: `Bearer ${accessToken}` };
+  const response = await fetch(link.replace(/=s\d+$/, `=s${size}`), { headers });
+  if (response.ok) return response;
+  // The size suffix is a convention, not a documented contract, so keep the plain link as backup.
+  const plain = await fetch(link, { headers });
+  return plain.ok ? plain : null;
 }
 
 /**
  * Moves a file in Google Drive to Trash (recoverable for 30 days).
- * NEVER performs permanent deletion.
  */
 export async function trashDriveFile(driveFileId: string): Promise<void> {
   const { drive } = await getAuthenticatedDriveContext();
@@ -839,4 +770,17 @@ export async function restoreDriveFile(driveFileId: string): Promise<void> {
       fields: "id,trashed",
     })
   );
+}
+
+/**
+ * Deletes a file for good. Call only for items already in Trash, after explicit confirmation.
+ * A 404 means Google has purged the file already, which is the outcome we want.
+ */
+export async function deleteDriveFileForever(driveFileId: string): Promise<void> {
+  const { drive } = await getAuthenticatedDriveContext();
+  try {
+    await withDriveRetry("file.delete", () => drive.files.delete({ fileId: driveFileId }));
+  } catch (err) {
+    if (getHttpStatus(err) !== 404) throw err;
+  }
 }

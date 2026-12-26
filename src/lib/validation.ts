@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { ALL_ALLOWED_MIMES } from "./media-formats";
+
+export * from "./media-formats";
 
 export const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -7,53 +10,11 @@ export function isUuid(value: string): boolean {
   return UUID_REGEX.test(value);
 }
 
-export const IMAGE_MIME_MAP: Record<string, string[]> = {
-  "image/jpeg": [".jpg", ".jpeg"],
-  "image/png": [".png"],
-  "image/webp": [".webp"],
-  "image/heic": [".heic"],
-  "image/heif": [".heif"],
-};
-
-export const VIDEO_MIME_MAP: Record<string, string[]> = {
-  "video/mp4": [".mp4", ".m4v"],
-  "video/quicktime": [".mov"],
-  "video/webm": [".webm"],
-  "video/x-m4v": [".m4v"],
-  "video/x-matroska": [".mkv"],
-  "video/avi": [".avi"],
-  "video/x-msvideo": [".avi"],
-  "video/3gpp": [".3gp"],
-};
-
-export const ALL_ALLOWED_MIMES = {
-  ...IMAGE_MIME_MAP,
-  ...VIDEO_MIME_MAP,
-};
-
 export const THUMBNAIL_ALLOWED_MIMES = new Set([
   "image/jpeg",
   "image/webp",
   "image/png",
 ]);
-
-export function resolveMediaType(mimeType: string): "photo" | "video" | null {
-  const normalized = mimeType.toLowerCase().split(";")[0]?.trim() ?? "";
-  if (normalized in IMAGE_MIME_MAP) return "photo";
-  if (normalized in VIDEO_MIME_MAP) return "video";
-  return null;
-}
-
-export function inferMimeFromExtension(fileName: string): string | null {
-  const lower = fileName.toLowerCase();
-  const dot = lower.lastIndexOf(".");
-  if (dot < 0) return null;
-  const ext = lower.slice(dot);
-  for (const [mime, exts] of Object.entries(ALL_ALLOWED_MIMES)) {
-    if (exts.includes(ext)) return mime;
-  }
-  return null;
-}
 
 export function sanitizeFileName(raw: string): string {
   // Strip any path segments, null bytes, control chars, bidi overrides
@@ -172,6 +133,10 @@ export const changePasswordSchema = z.object({
   signOutOtherSessions: z.boolean().optional().default(true),
 });
 
+export const profileSchema = z.object({
+  displayName: z.string().trim().min(1, "Name is required").max(60),
+});
+
 export const albumCreateSchema = z.object({
   name: z.string().trim().min(1, "Album name is required").max(120),
   description: z.string().trim().max(500).optional().nullable(),
@@ -213,3 +178,12 @@ export const specialDateSchema = z.object({
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Date must be YYYY-MM-DD"),
   note: z.string().trim().max(400).optional().nullable(),
 });
+
+/** A calendar day (YYYY-MM-DD) from a query string, or undefined when it is not a real date. */
+export function parseDay(value: string | null): string | undefined {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return undefined;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().startsWith(value)
+    ? value
+    : undefined;
+}

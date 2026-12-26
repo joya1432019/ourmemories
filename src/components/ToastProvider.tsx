@@ -1,30 +1,13 @@
 "use client";
 
-import {
-  createContext,
-  useCallback,
-  useContext,
-  useMemo,
-  useState,
-} from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { AlertCircle, CheckCircle2, Info, X } from "lucide-react";
+import { AlertCircle, Check, X } from "lucide-react";
 
-type ToastTone = "success" | "error" | "info";
+type ToastTone = "success" | "error";
+type Toast = (message: string, tone?: ToastTone) => void;
 
-interface ToastEntry {
-  id: number;
-  tone: ToastTone;
-  message: string;
-}
-
-interface ToastContextValue {
-  toast: (message: string, tone?: ToastTone) => void;
-}
-
-const ToastContext = createContext<ToastContextValue>({
-  toast: () => undefined,
-});
+const ToastContext = createContext<Toast>(() => undefined);
 
 export function useToast() {
   return useContext(ToastContext);
@@ -33,78 +16,69 @@ export function useToast() {
 let nextToastId = 1;
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
-  const [toasts, setToasts] = useState<ToastEntry[]>([]);
+  const [toasts, setToasts] = useState<{ id: number; tone: ToastTone; message: string }[]>([]);
+  const layer = useRef<HTMLDivElement>(null);
 
   const dismiss = useCallback((id: number) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const toast = useCallback(
-    (message: string, tone: ToastTone = "success") => {
+  const toast = useCallback<Toast>(
+    (message, tone = "success") => {
       const id = nextToastId++;
-      setToasts((prev) => [...prev.slice(-3), { id, tone, message }]);
-      setTimeout(() => {
-        dismiss(id);
-      }, tone === "error" ? 4600 : 3200);
+      setToasts((prev) => [...prev.slice(-2), { id, tone, message }]);
+      setTimeout(() => dismiss(id), tone === "error" ? 6000 : 3200);
     },
     [dismiss]
   );
 
-  const value = useMemo(() => ({ toast }), [toast]);
+  // Re-showing the popover lifts it above any dialog opened since.
+  useEffect(() => {
+    const el = layer.current;
+    if (!el) return;
+    if (el.matches(":popover-open")) el.hidePopover();
+    el.showPopover();
+  }, [toasts]);
 
   return (
-    <ToastContext.Provider value={value}>
+    <ToastContext.Provider value={toast}>
       {children}
       <div
-        aria-live="polite"
-        className="pointer-events-none fixed inset-x-4 top-4 z-[120] flex flex-col items-center gap-2 sm:inset-x-auto sm:bottom-6 sm:right-6 sm:top-auto sm:items-end"
+        ref={layer}
+        popover="manual"
+        role="status"
+        className="pointer-events-none fixed inset-x-0 bottom-auto top-[max(1rem,env(safe-area-inset-top))] m-0 w-auto overflow-visible bg-transparent px-4 sm:bottom-[calc(5.25rem+env(safe-area-inset-bottom))] sm:top-auto lg:bottom-6"
       >
-        <AnimatePresence mode="popLayout">
-          {toasts.map((t) => {
-            const Icon =
-              t.tone === "success"
-                ? CheckCircle2
-                : t.tone === "error"
-                ? AlertCircle
-                : Info;
-            return (
+        <div className="flex flex-col items-center gap-2">
+          <AnimatePresence mode="popLayout">
+            {toasts.map((t) => (
               <motion.div
                 key={t.id}
                 layout
-                initial={{ opacity: 0, y: -12, scale: 0.94 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                exit={{ opacity: 0, y: -8, scale: 0.94 }}
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.97 }}
                 transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
-                className={`pointer-events-auto flex max-w-sm items-center gap-2.5 rounded-2xl border px-4 py-3 text-xs shadow-2xl backdrop-blur-2xl sm:text-[13px] ${
-                  t.tone === "error"
-                    ? "border-rose-muted/45 bg-[#260b13]/92 text-rose-soft"
-                    : t.tone === "info"
-                    ? "border-cream/18 bg-velvet/92 text-cream"
-                    : "border-gold/40 bg-[#1a1216]/94 text-cream"
-                }`}
+                className="pointer-events-auto flex max-w-md items-center gap-3 rounded-lg bg-ink py-2.5 pl-4 pr-2 text-sm text-canvas shadow-2xl"
               >
-                <Icon
-                  className={`h-4 w-4 shrink-0 ${
-                    t.tone === "error"
-                      ? "text-rose-soft"
-                      : t.tone === "info"
-                      ? "text-cream-muted"
-                      : "text-gold"
-                  }`}
-                />
-                <span className="leading-snug">{t.message}</span>
+                {t.tone === "error" ? (
+                  <AlertCircle className="size-4 shrink-0" />
+                ) : (
+                  <Check className="size-4 shrink-0" />
+                )}
+                <span>{t.message}</span>
                 <button
                   type="button"
                   onClick={() => dismiss(t.id)}
-                  aria-label="Dismiss notification"
-                  className="ml-1 rounded-md p-0.5 text-stone-warm transition hover:text-cream"
+                  aria-label="Dismiss"
+                  className="grid size-8 shrink-0 place-items-center rounded-md opacity-60 hover:opacity-100"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <X className="size-4" />
                 </button>
               </motion.div>
-            );
-          })}
-        </AnimatePresence>
+            ))}
+          </AnimatePresence>
+        </div>
       </div>
     </ToastContext.Provider>
   );

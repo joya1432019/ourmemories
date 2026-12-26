@@ -4,6 +4,7 @@ import { getDriveConnectionStatus } from "@/lib/drive";
 import { canManageDriveStorage } from "@/lib/env";
 import { logger } from "@/lib/logger";
 import { getDashboardSummary } from "@/lib/media-queries";
+import { getPrefs } from "@/lib/prefs-server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -14,7 +15,7 @@ export async function GET(req: Request) {
 
   try {
     const [summary, driveStatus] = await Promise.all([
-      getDashboardSummary(session.userId),
+      getPrefs().then(({ timeZone }) => getDashboardSummary(session.userId, timeZone)),
       getDriveConnectionStatus(canManageDriveStorage(session.username)),
     ]);
     return NextResponse.json({ ...summary, drive: driveStatus });

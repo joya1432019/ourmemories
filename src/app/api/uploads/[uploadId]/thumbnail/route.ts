@@ -90,7 +90,7 @@ export async function POST(
       .set({ driveThumbnailFileId: thumbFileId })
       .where(eq(media.id, row.mediaId));
 
-    return NextResponse.json({ ok: true, thumbnailId: thumbFileId });
+    return NextResponse.json({ ok: true });
   } catch (err) {
     logger.warn("upload.thumbnail_failed", { error: err, uploadId });
     return NextResponse.json(

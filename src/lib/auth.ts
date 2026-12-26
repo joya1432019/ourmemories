@@ -2,12 +2,14 @@ import bcrypt from "bcryptjs";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { NextResponse } from "next/server";
-import { and, eq, gt, lt, ne } from "drizzle-orm";
+import { and, desc, eq, gt, lt, ne } from "drizzle-orm";
 import { getDb } from "@/db";
 import { authRateLimits, sessions, users } from "@/db/schema";
 import { generateOpaqueToken, sha256Hex } from "./crypto";
 import { isProductionCookieSecure } from "./env";
 import { logger } from "./logger";
+import { describeUserAgent } from "./user-agent";
+import type { SessionInfo } from "@/types/api";
 
 export const SESSION_COOKIE_NAME = "om_session";
 const BCRYPT_ROUNDS = 12;
@@ -241,6 +243,38 @@ export async function requireApiSession(
 export async function revokeSessionById(sessionId: string): Promise<void> {
   const db = getDb();
   await db.delete(sessions).where(eq(sessions.id, sessionId));
+}
+
+/** Scoped to the owner, so one account can never end the other's sessions. */
+export async function revokeUserSession(userId: string, sessionId: string): Promise<boolean> {
+  const removed = await getDb()
+    .delete(sessions)
+    .where(and(eq(sessions.id, sessionId), eq(sessions.userId, userId)))
+    .returning({ id: sessions.id });
+  return removed.length > 0;
+}
+
+export async function listUserSessions(
+  userId: string,
+  currentSessionId: string
+): Promise<SessionInfo[]> {
+  const rows = await getDb()
+    .select({
+      id: sessions.id,
+      userAgent: sessions.userAgent,
+      lastSeenAt: sessions.lastSeenAt,
+      createdAt: sessions.createdAt,
+    })
+    .from(sessions)
+    .where(and(eq(sessions.userId, userId), gt(sessions.expiresAt, new Date())))
+    .orderBy(desc(sessions.lastSeenAt));
+  return rows.map((row) => ({
+    id: row.id,
+    device: describeUserAgent(row.userAgent),
+    lastSeenAt: row.lastSeenAt.toISOString(),
+    createdAt: row.createdAt.toISOString(),
+    current: row.id === currentSessionId,
+  }));
 }
 
 export async function revokeOtherUserSessions(

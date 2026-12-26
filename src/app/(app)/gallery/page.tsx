@@ -1,39 +1,13 @@
-import { requirePageSession } from "@/lib/auth";
-import { listAlbumsWithStats, listMediaItems } from "@/lib/media-queries";
-import { MediaLibraryClient } from "@/components/MediaLibraryClient";
+import { renderLibrary } from "@/lib/library-page";
 
 export const dynamic = "force-dynamic";
+export const metadata = { title: "Photos" };
 
 export default async function GalleryPage({
   searchParams,
 }: {
-  searchParams: Promise<{ search?: string }>;
+  searchParams: Promise<{ search?: string | string[] }>;
 }) {
-  const session = await requirePageSession();
-  const params = await searchParams;
-  const initialSearch = params.search?.trim() ?? "";
-
-  const [media, albums] = await Promise.all([
-    listMediaItems({
-      userId: session.userId,
-      type: "photo",
-      search: initialSearch || undefined,
-      page: 1,
-      limit: 24,
-    }),
-    listAlbumsWithStats(),
-  ]);
-
-  return (
-    <MediaLibraryClient
-      mediaType="photo"
-      title="Photo Gallery"
-      subtitle="Full-resolution private photography"
-      initialItems={media.items}
-      initialTotal={media.total}
-      initialHasMore={media.hasMore}
-      albums={albums}
-      initialSearch={initialSearch}
-    />
-  );
+  const { search } = await searchParams;
+  return renderLibrary("photo", typeof search === "string" ? search.trim() : "");
 }

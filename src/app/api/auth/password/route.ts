@@ -4,7 +4,11 @@ import { getDb } from "@/db";
 import { users } from "@/db/schema";
 import { logActivity } from "@/lib/activity";
 import {
+  checkLoginRateLimit,
+  clearLoginRateLimit,
+  getClientIp,
   hashPassword,
+  recordFailedLoginAttempt,
   requireApiSession,
   revokeOtherUserSessions,
   verifyPassword,
@@ -43,7 +47,19 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: strengthError }, { status: 400 });
   }
 
+  // Same limiter as login, on its own key so a typo here never locks the login page.
+  const limiterKey = `password:${session.userId}`;
+  const ip = getClientIp(req);
+
   try {
+    const limit = await checkLoginRateLimit(limiterKey, ip);
+    if (!limit.allowed) {
+      return NextResponse.json(
+        { error: "Too many attempts. Please wait a few minutes and try again." },
+        { status: 429, headers: { "Retry-After": String(limit.retryAfterSeconds) } }
+      );
+    }
+
     const db = getDb();
     const rows = await db
       .select({ passwordHash: users.passwordHash })
@@ -61,11 +77,14 @@ export async function POST(req: Request) {
       userRow.passwordHash
     );
     if (!valid) {
+      await recordFailedLoginAttempt(limiterKey, ip);
       return NextResponse.json(
         { error: "Current password is incorrect." },
         { status: 401 }
       );
     }
+
+    await clearLoginRateLimit(limiterKey, ip);
 
     const newHash = await hashPassword(parsed.data.newPassword);
     await db

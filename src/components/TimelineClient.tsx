@@ -1,333 +1,206 @@
 "use client";
 
-import { useMemo, useState, type FormEvent } from "react";
-import { motion } from "motion/react";
-import { CalendarHeart, Play, Plus, Trash2, X } from "lucide-react";
-import type { AlbumSummary, MediaItem, SpecialDateItem } from "@/types/api";
-import { formatDate, formatDuration, formatMonthYear } from "@/lib/format";
-import { MediaLightbox } from "./MediaLightbox";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useState } from "react";
+import { Plus, Trash2 } from "lucide-react";
+import type { MediaItem, MediaMonth, MediaPage, SpecialDateItem } from "@/types/api";
+import { api, errorMessage } from "@/lib/api-client";
+import { cn, formatDay, monthLabel, monthRange } from "@/lib/format";
+import { buildStory } from "@/lib/story";
+import { useMediaList } from "@/lib/use-media-list";
+import { ConfirmDialog } from "./Dialog";
+import { EmptyState } from "./EmptyState";
+import { ListEnd } from "./ListEnd";
+import { GridSkeleton, useMediaSurface } from "./MediaGrid";
+import { SpecialDateDialog } from "./SpecialDateDialog";
+import { useDates } from "./TimeZone";
+import { useToast } from "./ToastProvider";
+
+/** Extremes are cropped, so a panorama can't squash the photos beside it. */
+const ratioOf = ({ width, height }: MediaItem) =>
+  width && height ? Math.min(2.2, Math.max(0.6, width / height)) : 0.8;
 
 export function TimelineClient({
-  initialMedia,
-  initialSpecialDates,
-  albums,
+  initial,
+  months,
+  specialDates,
+  by,
+  month,
 }: {
-  initialMedia: MediaItem[];
-  initialSpecialDates: SpecialDateItem[];
-  albums: AlbumSummary[];
+  initial: MediaPage;
+  months: MediaMonth[];
+  specialDates: SpecialDateItem[];
+  by: "taken" | "added";
+  /** YYYY-MM to start from, or "" for the latest. */
+  month: string;
 }) {
-  const [media, setMedia] = useState(initialMedia);
-  const [specialDates, setSpecialDates] = useState(initialSpecialDates);
-  const [dateMode, setDateMode] = useState<"captured" | "uploaded">("captured");
-  const [lightboxList, setLightboxList] = useState<MediaItem[]>([]);
-  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
-  const [showAdd, setShowAdd] = useState(false);
-  const [title, setTitle] = useState("");
-  const [date, setDate] = useState("");
-  const [note, setNote] = useState("");
+  const router = useRouter();
+  const toast = useToast();
+  const dates = useDates();
+  const [addingDate, setAddingDate] = useState(false);
+  const [removing, setRemoving] = useState<SpecialDateItem | null>(null);
+  const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
 
-  const grouped = useMemo(() => {
-    const map = new Map<string, { label: string; sortKey: number; items: MediaItem[] }>();
-    for (const item of media) {
-      const refIso =
-        dateMode === "captured" ? item.capturedAt || item.createdAt : item.createdAt;
-      const d = new Date(refIso);
-      const label = formatMonthYear(d);
-      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
-      const existing = map.get(key);
-      if (existing) existing.items.push(item);
-      else map.set(key, { label, sortKey: d.getFullYear() * 100 + d.getMonth(), items: [item] });
-    }
-    return Array.from(map.values()).sort((a, b) => b.sortKey - a.sortKey);
-  }, [media, dateMode]);
+  const upTo = month ? monthRange(month).to : undefined;
+  const list = useMediaList(initial, { sort: by === "added" ? "newest" : "captured_desc", to: upTo });
+  const surface = useMediaSurface({ items: list.items, onNearEnd: list.loadMore });
 
-  const addSpecialDate = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!title.trim() || !date) return;
+  const story = buildStory(list.items, specialDates, {
+    dayOf: (m) => dates.day(by === "added" ? m.createdAt : (m.capturedAt ?? m.createdAt)),
+    hasMore: list.hasMore,
+    upTo,
+  });
+
+  const removeDate = async () => {
+    if (!removing) return;
     setBusy(true);
     try {
-      const res = await fetch("/api/special-dates", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          title: title.trim(),
-          date,
-          note: note.trim() || null,
-        }),
-      });
-      const data = await res.json();
-      if (res.ok && data.item) {
-        setSpecialDates((prev) =>
-          [
-            {
-              id: data.item.id,
-              title: data.item.title,
-              date: data.item.date,
-              note: data.item.note,
-              createdByName: "You",
-              createdAt: data.item.createdAt,
-            },
-            ...prev,
-          ].sort((a, b) => (a.date < b.date ? 1 : -1))
-        );
-        setTitle("");
-        setDate("");
-        setNote("");
-        setShowAdd(false);
-      }
-    } finally {
-      setBusy(false);
+      await api(`/api/special-dates/${removing.id}`, { method: "DELETE" });
+      toast(`${removing.title} removed`);
+      router.refresh();
+    } catch (err) {
+      toast(errorMessage(err), "error");
     }
-  };
-
-  const deleteSpecialDate = async (id: string) => {
-    const res = await fetch(`/api/special-dates/${id}`, { method: "DELETE" });
-    if (res.ok) {
-      setSpecialDates((prev) => prev.filter((d) => d.id !== id));
-    }
+    setBusy(false);
+    setConfirming(false);
   };
 
   return (
-    <div className="space-y-9">
-      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-        <div>
-          <p className="text-[11px] uppercase tracking-[0.24em] text-gold">
-            Chronicle
-          </p>
-          <h1 className="mt-2 font-display text-4xl font-light tracking-wide text-cream sm:text-5xl">
-            Timeline
-          </h1>
-          <p className="mt-1.5 text-sm text-cream-muted">
-            Memories woven by month and year, alongside our special dates.
-          </p>
-        </div>
-
+    <div className="page">
+      <header className="mb-14 flex flex-wrap items-end justify-between gap-x-8 gap-y-6">
+        <h1 className="t-display">Our Story</h1>
         <div className="flex flex-wrap items-center gap-2">
-          <div className="glass-panel inline-flex rounded-full p-1">
-            <button
-              type="button"
-              onClick={() => setDateMode("captured")}
-              className={`rounded-full px-3.5 py-1.5 text-xs transition ${
-                dateMode === "captured"
-                  ? "bg-burgundy text-cream"
-                  : "text-stone-warm hover:text-cream"
-              }`}
-            >
-              Capture Date
-            </button>
-            <button
-              type="button"
-              onClick={() => setDateMode("uploaded")}
-              className={`rounded-full px-3.5 py-1.5 text-xs transition ${
-                dateMode === "uploaded"
-                  ? "bg-burgundy text-cream"
-                  : "text-stone-warm hover:text-cream"
-              }`}
-            >
-              Upload Date
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setShowAdd(true)}
-            className="btn-primary inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-medium"
-          >
-            <Plus className="h-3.5 w-3.5 text-gold-soft" />
-            Special Date
-          </button>
-        </div>
-      </div>
-
-      {/* Special Dates Strip */}
-      {specialDates.length > 0 && (
-        <section className="space-y-3">
-          <h2 className="text-[11px] uppercase tracking-[0.22em] text-gold">
-            Special Dates
-          </h2>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {specialDates.map((sd) => (
-              <div
-                key={sd.id}
-                className="glass-panel-gold group flex items-start justify-between gap-3 rounded-2xl p-4"
+          <div role="group" aria-label="Order by" className="flex rounded-lg bg-ink/6 p-1 text-sm">
+            {(["taken", "added"] as const).map((option) => (
+              <Link
+                key={option}
+                href={option === "taken" ? "/timeline" : "/timeline?by=added"}
+                scroll={false}
+                aria-current={by === option ? "true" : undefined}
+                className={cn(
+                  "rounded-md px-3.5 py-1.5 transition-colors",
+                  by === option ? "bg-ink text-canvas" : "text-ink-2 hover:text-ink"
+                )}
               >
-                <div className="min-w-0">
-                  <p className="text-[11px] uppercase tracking-[0.16em] text-gold-soft">
-                    {formatDate(`${sd.date}T12:00:00`)}
-                  </p>
-                  <p className="mt-1 font-display text-xl text-cream">{sd.title}</p>
-                  {sd.note && (
-                    <p className="mt-1 text-xs text-cream-muted">{sd.note}</p>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => deleteSpecialDate(sd.id)}
-                  aria-label="Remove special date"
-                  className="rounded-lg p-1.5 text-stone-warm opacity-60 transition hover:bg-burgundy/60 hover:text-rose-soft hover:opacity-100"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              </div>
+                {option === "taken" ? "Date taken" : "Date added"}
+              </Link>
             ))}
           </div>
-        </section>
-      )}
-
-      {/* Chronological Groups */}
-      {grouped.length === 0 ? (
-        <div className="glass-panel flex flex-col items-center justify-center rounded-3xl px-6 py-20 text-center">
-          <CalendarHeart className="h-9 w-9 text-gold/60" />
-          <p className="mt-4 font-display text-2xl text-cream">
-            Your timeline begins with the first memory
-          </p>
-          <p className="mt-1.5 text-sm text-cream-muted">
-            Upload photos or videos, or mark an anniversary or trip date above.
-          </p>
-        </div>
-      ) : (
-        <div className="space-y-10 border-l border-gold/20 pl-5 sm:pl-8">
-          {grouped.map((group) => (
-            <motion.section
-              key={group.label}
-              initial={{ opacity: 0, y: 12 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="relative space-y-4"
+          {by === "taken" && months.length > 1 && (
+            <select
+              aria-label="Go to a month"
+              className="field w-auto"
+              value={month}
+              onChange={(e) => router.push(e.target.value ? `/timeline?month=${e.target.value}` : "/timeline")}
             >
-              <span className="absolute -left-[25px] top-2.5 h-2.5 w-2.5 rounded-full border border-gold bg-obsidian sm:-left-[37px]" />
-              <div className="flex items-baseline justify-between">
-                <h2 className="font-display text-3xl font-light text-cream">
-                  {group.label}
+              <option value="">From the latest</option>
+              {months.map((m) => (
+                <option key={m.month} value={m.month}>
+                  {monthLabel(m.month)}
+                </option>
+              ))}
+            </select>
+          )}
+          <button type="button" className="btn btn-quiet min-h-11" onClick={() => setAddingDate(true)}>
+            <Plus className="size-4" />
+            Special date
+          </button>
+        </div>
+      </header>
+
+      {list.status === "loading" ? (
+        <GridSkeleton />
+      ) : story.length === 0 && !list.error ? (
+        <EmptyState
+          title="The first page is blank"
+          action={
+            <Link href="/upload" className="btn btn-primary">
+              Add memories
+            </Link>
+          }
+        >
+          Photos and videos arrange themselves here by the day they were taken. Mark the days that
+          matter with a special date.
+        </EmptyState>
+      ) : (
+        story.map(({ day, items, specialDates: marks }, i) => {
+          const previous = story[i - 1]?.day;
+          const newYear = previous?.slice(0, 4) !== day.slice(0, 4);
+          const newMonth = previous?.slice(0, 7) !== day.slice(0, 7);
+          return (
+            <section key={day} aria-label={formatDay(day)}>
+              {newYear && (
+                <h2 className={cn("font-serif text-[clamp(4.5rem,14vw,10rem)] font-light leading-none tracking-[-0.04em] text-ink/14", i > 0 && "mt-24")}>
+                  {day.slice(0, 4)}
                 </h2>
-                <span className="text-xs text-stone-warm">
-                  {group.items.length}{" "}
-                  {group.items.length === 1 ? "memory" : "memories"}
-                </span>
+              )}
+              {newMonth && (
+                <h3 className={cn("t-title mb-8", newYear ? "mt-2" : "mt-16")}>
+                  {formatDay(day, { month: "long" })}
+                </h3>
+              )}
+              <div className="grid gap-x-8 gap-y-4 pb-12 md:grid-cols-[6.5rem_1fr]">
+                <p className="flex items-baseline gap-3 self-start md:sticky md:top-8 md:block">
+                  <span className="font-serif text-5xl font-light leading-none tracking-tight tabular-nums">
+                    {Number(day.slice(8))}
+                  </span>
+                  <span className="text-ink-2 md:mt-1.5 md:block">{formatDay(day, { weekday: "long" })}</span>
+                </p>
+                <div className="min-w-0">
+                  {marks.map((mark) => (
+                    <div key={mark.id} className={cn("group/mark flex items-start gap-3", items.length > 0 && "mb-6")}>
+                      <div className="min-w-0">
+                        <p className="font-serif text-3xl font-light italic leading-tight text-champagne">{mark.title}</p>
+                        {mark.note && <p className="mt-2 max-w-prose whitespace-pre-line text-ink-2">{mark.note}</p>}
+                      </div>
+                      <button
+                        type="button"
+                        className="icon-btn -mt-1 transition-opacity focus-visible:opacity-100 group-hover/mark:opacity-100 [@media(hover:hover)]:opacity-0"
+                        aria-label={`Remove ${mark.title}`}
+                        onClick={() => {
+                          setRemoving(mark);
+                          setConfirming(true);
+                        }}
+                      >
+                        <Trash2 className="size-4" />
+                      </button>
+                    </div>
+                  ))}
+                  {items.length > 0 && (
+                    <div className="photo-rows">
+                      {items.map((item) => (
+                        <div key={item.id} style={{ "--ratio": ratioOf(item) } as React.CSSProperties}>
+                          {surface.tile(item)}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
-
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-6">
-                {group.items.map((item, idx) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setLightboxList(group.items);
-                      setLightboxIndex(idx);
-                    }}
-                    className="group relative aspect-square overflow-hidden rounded-xl border border-cream/8 bg-velvet transition hover:border-gold/40"
-                  >
-                    <img
-                      src={item.thumbnailUrl}
-                      alt={item.fileName}
-                      loading="lazy"
-                      className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
-                    />
-                    {item.mediaType === "video" && (
-                      <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-full bg-black/70 px-2 py-0.5 text-[10px] text-cream backdrop-blur">
-                        <Play className="h-2.5 w-2.5 fill-cream" />
-                        {formatDuration(item.durationSeconds)}
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
-            </motion.section>
-          ))}
-        </div>
+            </section>
+          );
+        })
       )}
+      <ListEnd
+        hasMore={list.hasMore}
+        loading={list.status !== "idle"}
+        error={list.error}
+        onVisible={list.loadMore}
+        onRetry={list.retry}
+      />
 
-      {/* Add Special Date Modal */}
-      {showAdd && (
-        <div className="fixed inset-0 z-[80] flex items-center justify-center p-4">
-          <div
-            onClick={() => !busy && setShowAdd(false)}
-            className="absolute inset-0 bg-black/80 backdrop-blur-sm"
-          />
-          <form
-            onSubmit={addSpecialDate}
-            className="glass-panel-gold relative z-10 w-full max-w-md rounded-2xl p-6"
-          >
-            <div className="flex items-center justify-between">
-              <h2 className="font-display text-2xl text-cream">Add Special Date</h2>
-              <button type="button" onClick={() => setShowAdd(false)}>
-                <X className="h-4 w-4 text-stone-warm" />
-              </button>
-            </div>
-            <div className="mt-5 space-y-4">
-              <div>
-                <label className="mb-1.5 block text-[11px] uppercase tracking-[0.18em] text-cream-muted">
-                  Title
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="e.g. First Anniversary"
-                  className="input-editorial w-full rounded-xl px-4 py-2.5 text-sm"
-                />
-              </div>
-              <div>
-                <label className="mb-1.5 block text-[11px] uppercase tracking-[0.18em] text-cream-muted">
-                  Date
-                </label>
-                <input
-                  type="date"
-                  required
-                  value={date}
-                  onChange={(e) => setDate(e.target.value)}
-                  className="input-editorial w-full rounded-xl px-4 py-2.5 text-sm"
-                />
-              </div>
-              <div>
-                <label className="mb-1.5 block text-[11px] uppercase tracking-[0.18em] text-cream-muted">
-                  Note (optional)
-                </label>
-                <textarea
-                  rows={2}
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  placeholder="Where we went, what we felt..."
-                  className="input-editorial w-full rounded-xl px-4 py-2.5 text-sm"
-                />
-              </div>
-            </div>
-            <div className="mt-6 flex justify-end gap-3">
-              <button
-                type="button"
-                onClick={() => setShowAdd(false)}
-                className="btn-secondary rounded-xl px-4 py-2 text-sm"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={busy}
-                className="btn-primary rounded-xl px-5 py-2 text-sm font-medium"
-              >
-                Save Date
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      <MediaLightbox
-        items={lightboxList}
-        activeIndex={lightboxIndex}
-        albums={albums}
-        onClose={() => setLightboxIndex(null)}
-        onIndexChange={setLightboxIndex}
-        onItemUpdated={(updated) => {
-          setMedia((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
-          setLightboxList((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
-        }}
-        onItemDeleted={(id) => {
-          setMedia((prev) => prev.filter((m) => m.id !== id));
-          setLightboxList((prev) => prev.filter((m) => m.id !== id));
-          setLightboxIndex(null);
-        }}
+      {surface.overlays}
+      <SpecialDateDialog open={addingDate} onClose={() => setAddingDate(false)} onAdded={() => router.refresh()} />
+      <ConfirmDialog
+        open={confirming}
+        title={`Remove ${removing?.title}?`}
+        description="It disappears from our story for both of you. Photos from that day stay."
+        confirmLabel="Remove date"
+        loading={busy}
+        onConfirm={() => void removeDate()}
+        onCancel={() => setConfirming(false)}
       />
     </div>
   );

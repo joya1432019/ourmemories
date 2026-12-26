@@ -1,149 +1,57 @@
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  ilike,
-  inArray,
-  isNull,
-  isNotNull,
-  or,
-  sql,
-} from "drizzle-orm";
+import { and, asc, desc, eq, ilike, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
 import { getDb } from "@/db";
-import {
-  activityLogs,
-  albumMedia,
-  albums,
-  favorites,
-  media,
-  specialDates,
-  users,
-} from "@/db/schema";
-
-export interface MediaItemDTO {
-  id: string;
-  driveFileId: string;
-  fileName: string;
-  mimeType: string;
-  fileSize: number;
-  mediaType: "photo" | "video";
-  width: number | null;
-  height: number | null;
-  durationSeconds: number | null;
-  capturedAt: string | null;
-  createdAt: string;
-  albumId: string | null;
-  albumName: string | null;
-  uploadedBy: {
-    id: string;
-    username: string;
-    displayName: string;
-  };
-  isFavorite: boolean;
-  thumbnailUrl: string;
-  streamUrl: string;
-  downloadUrl: string;
-}
+import { activityLogs, albums, media, specialDates, users } from "@/db/schema";
+import type { AlbumSummary, MediaItem, MediaMonth, MediaPage } from "@/types/api";
+import type { Sort } from "./prefs";
 
 export interface MediaListQuery {
   userId: string;
   type?: "photo" | "video" | "all";
   search?: string;
-  sort?: "newest" | "oldest" | "name_asc" | "name_desc" | "size_desc" | "captured_desc";
+  sort?: Sort;
   favoritesOnly?: boolean;
   albumId?: string;
-  page?: number;
+  excludeAlbumId?: string;
+  /** Inclusive calendar days (YYYY-MM-DD) in `timeZone`. */
+  from?: string;
+  to?: string;
+  timeZone?: string;
+  offset?: number;
   limit?: number;
 }
 
-export async function listMediaItems(query: MediaListQuery): Promise<{
-  items: MediaItemDTO[];
-  total: number;
-  page: number;
-  limit: number;
-  hasMore: boolean;
-}> {
-  const db = getDb();
-  const page = Math.max(1, query.page ?? 1);
-  const limit = Math.min(60, Math.max(1, query.limit ?? 24));
-  const offset = (page - 1) * limit;
+const takenAt = sql`COALESCE(${media.capturedAt}, ${media.createdAt})`;
 
-  const conditions = [isNull(media.deletedAt)];
+const ORDER: Record<Sort, SQL> = {
+  captured_desc: sql`${takenAt} DESC`,
+  captured_asc: sql`${takenAt} ASC`,
+  newest: desc(media.createdAt),
+  name_asc: asc(media.fileName),
+  size_desc: desc(media.fileSize),
+};
 
-  if (query.type === "photo" || query.type === "video") {
-    conditions.push(eq(media.mediaType, query.type));
-  }
+function inAlbum(albumId: string): SQL {
+  return sql`(${media.albumId} = ${albumId} OR EXISTS (
+    SELECT 1 FROM album_media am WHERE am.media_id = ${media.id} AND am.album_id = ${albumId}
+  ))`;
+}
 
-  if (query.search?.trim()) {
-    const pattern = `%${query.search.trim().replace(/[%_\\]/g, "\\$&")}%`;
-    conditions.push(ilike(media.fileName, pattern));
-  }
+function isFavoriteOf(userId: string): SQL<boolean> {
+  return sql<boolean>`EXISTS (
+    SELECT 1 FROM favorites f WHERE f.media_id = ${media.id} AND f.user_id = ${userId}
+  )`;
+}
 
-  if (query.albumId) {
-    const matchingLinks = await db
-      .select({ mediaId: albumMedia.mediaId })
-      .from(albumMedia)
-      .where(eq(albumMedia.albumId, query.albumId));
-    const linkIds = matchingLinks.map((r) => r.mediaId);
-    if (linkIds.length > 0) {
-      const orClause = or(
-        eq(media.albumId, query.albumId),
-        inArray(media.id, linkIds)
-      );
-      if (orClause) conditions.push(orClause);
-    } else {
-      conditions.push(eq(media.albumId, query.albumId));
-    }
-  }
-
-  if (query.favoritesOnly) {
-    const favRows = await db
-      .select({ mediaId: favorites.mediaId })
-      .from(favorites)
-      .where(eq(favorites.userId, query.userId));
-    const favIds = favRows.map((r) => r.mediaId);
-    if (favIds.length === 0) {
-      return { items: [], total: 0, page, limit, hasMore: false };
-    }
-    conditions.push(inArray(media.id, favIds));
-  }
-
-  const whereClause = and(...conditions);
-
-  const countRows = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(media)
-    .where(whereClause);
-  const total = countRows[0]?.count ?? 0;
-
-  let orderClause;
-  switch (query.sort) {
-    case "oldest":
-      orderClause = asc(media.createdAt);
-      break;
-    case "name_asc":
-      orderClause = asc(media.fileName);
-      break;
-    case "name_desc":
-      orderClause = desc(media.fileName);
-      break;
-    case "size_desc":
-      orderClause = desc(media.fileSize);
-      break;
-    case "captured_desc":
-      orderClause = sql`COALESCE(${media.capturedAt}, ${media.createdAt}) DESC`;
-      break;
-    case "newest":
-    default:
-      orderClause = desc(media.createdAt);
-      break;
-  }
-
-  const rows = await db
+async function selectMedia(
+  userId: string,
+  where: SQL | undefined,
+  order: SQL,
+  limit: number,
+  offset = 0
+): Promise<MediaItem[]> {
+  const rows = await getDb()
     .select({
       id: media.id,
-      driveFileId: media.driveFileId,
       fileName: media.fileName,
       mimeType: media.mimeType,
       fileSize: media.fileSize,
@@ -158,250 +66,188 @@ export async function listMediaItems(query: MediaListQuery): Promise<{
       uploaderId: users.id,
       uploaderUsername: users.username,
       uploaderDisplayName: users.displayName,
+      isFavorite: isFavoriteOf(userId),
     })
     .from(media)
     .innerJoin(users, eq(media.uploadedBy, users.id))
     .leftJoin(albums, eq(media.albumId, albums.id))
-    .where(whereClause)
-    .orderBy(orderClause)
+    .where(where)
+    // The id tiebreaker keeps paging stable when a batch shares one timestamp.
+    .orderBy(order, desc(media.id))
     .limit(limit)
     .offset(offset);
 
-  const mediaIds = rows.map((r) => r.id);
-  const favSet = new Set<string>();
-  if (mediaIds.length > 0) {
-    const userFavs = await db
-      .select({ mediaId: favorites.mediaId })
-      .from(favorites)
-      .where(
-        and(eq(favorites.userId, query.userId), inArray(favorites.mediaId, mediaIds))
-      );
-    for (const f of userFavs) favSet.add(f.mediaId);
-  }
-
-  const items: MediaItemDTO[] = rows.map((r) => ({
-    id: r.id,
-    driveFileId: r.driveFileId,
-    fileName: r.fileName,
-    mimeType: r.mimeType,
-    fileSize: Number(r.fileSize),
-    mediaType: r.mediaType === "video" ? "video" : "photo",
-    width: r.width,
-    height: r.height,
-    durationSeconds: r.durationSeconds,
-    capturedAt: r.capturedAt ? r.capturedAt.toISOString() : null,
-    createdAt: r.createdAt.toISOString(),
-    albumId: r.albumId,
-    albumName: r.albumName ?? null,
+  return rows.map(({ uploaderId, uploaderUsername, uploaderDisplayName, ...row }) => ({
+    ...row,
+    mediaType: row.mediaType === "video" ? "video" : "photo",
+    capturedAt: row.capturedAt?.toISOString() ?? null,
+    createdAt: row.createdAt.toISOString(),
     uploadedBy: {
-      id: r.uploaderId,
-      username: r.uploaderUsername,
-      displayName: r.uploaderDisplayName,
+      id: uploaderId,
+      username: uploaderUsername,
+      displayName: uploaderDisplayName,
     },
-    isFavorite: favSet.has(r.id),
-    thumbnailUrl: `/api/media/${r.id}/thumbnail`,
-    streamUrl: `/api/media/${r.id}/stream`,
-    downloadUrl: `/api/media/${r.id}/download`,
+    thumbnailUrl: `/api/media/${row.id}/thumbnail`,
+    streamUrl: `/api/media/${row.id}/stream`,
+    downloadUrl: `/api/media/${row.id}/download`,
   }));
-
-  return {
-    items,
-    total,
-    page,
-    limit,
-    hasMore: offset + items.length < total,
-  };
 }
 
-export async function getDashboardSummary(userId: string) {
-  const db = getDb();
+export async function listMediaItems(query: MediaListQuery): Promise<MediaPage> {
+  const limit = Math.min(60, Math.max(1, Math.floor(query.limit ?? 40)));
+  const offset = Math.max(0, Math.floor(query.offset ?? 0));
+  const sort = query.sort ?? "captured_desc";
+  const conditions: SQL[] = [isNull(media.deletedAt)];
 
-  const [counts] = await db
+  if (query.type === "photo" || query.type === "video") {
+    conditions.push(eq(media.mediaType, query.type));
+  }
+  if (query.search?.trim()) {
+    const pattern = `%${query.search.trim().replace(/[%_\\]/g, "\\$&")}%`;
+    conditions.push(ilike(media.fileName, pattern));
+  }
+  if (query.albumId) conditions.push(inAlbum(query.albumId));
+  if (query.excludeAlbumId) conditions.push(sql`${inAlbum(query.excludeAlbumId)} IS NOT TRUE`);
+  if (query.favoritesOnly) conditions.push(isFavoriteOf(query.userId));
+
+  // Filter on the same date the list is ordered by.
+  const day = sql`(${sort === "newest" ? media.createdAt : takenAt} AT TIME ZONE ${query.timeZone ?? "UTC"})::date`;
+  if (query.from) conditions.push(sql`${day} >= ${query.from}::date`);
+  if (query.to) conditions.push(sql`${day} <= ${query.to}::date`);
+
+  const where = and(...conditions);
+  const [countRows, items] = await Promise.all([
+    getDb().select({ count: sql<number>`count(*)::int` }).from(media).where(where),
+    selectMedia(query.userId, where, ORDER[sort], limit, offset),
+  ]);
+  const total = countRows[0]?.count ?? 0;
+  return { items, total, hasMore: offset + items.length < total };
+}
+
+/** One active item plus every album it belongs to. */
+export async function getMediaItem(userId: string, id: string) {
+  const [items, albumLinks] = await Promise.all([
+    selectMedia(userId, and(eq(media.id, id), isNull(media.deletedAt)), ORDER.newest, 1),
+    getDb()
+      .select({ id: albums.id, name: albums.name })
+      .from(albums)
+      .where(
+        sql`EXISTS (SELECT 1 FROM album_media am WHERE am.album_id = albums.id AND am.media_id = ${id})
+          OR EXISTS (SELECT 1 FROM media m WHERE m.album_id = albums.id AND m.id = ${id})`
+      )
+      .orderBy(asc(albums.name)),
+  ]);
+  return items[0] ? { ...items[0], albums: albumLinks } : null;
+}
+
+/** Months that hold memories, newest first, for date navigation. */
+export async function listMediaMonths(params: {
+  timeZone: string;
+  type?: "photo" | "video";
+  by?: "captured" | "added";
+}): Promise<MediaMonth[]> {
+  const date = params.by === "added" ? sql`${media.createdAt}` : takenAt;
+  const rows = await getDb()
     .select({
-      totalPhotos: sql<number>`count(*) filter (where ${media.mediaType} = 'photo')::int`,
-      totalVideos: sql<number>`count(*) filter (where ${media.mediaType} = 'video')::int`,
-      totalBytes: sql<string>`coalesce(sum(${media.fileSize}), 0)::text`,
+      month: sql<string>`to_char(${date} AT TIME ZONE ${params.timeZone}, 'YYYY-MM')`,
+      count: sql<number>`count(*)::int`,
+      coverId: sql<string>`(array_agg(${media.id} ORDER BY ${date} DESC))[1]`,
     })
-    .from(media)
-    .where(isNull(media.deletedAt));
-
-  const [albumCount] = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(albums);
-
-  const [trashRow] = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(media)
-    .where(isNotNull(media.deletedAt));
-
-  const uploaderRows = await db
-    .select({
-      userId: users.id,
-      displayName: users.displayName,
-      username: users.username,
-      count: sql<number>`count(${media.id})::int`,
-      bytes: sql<string>`coalesce(sum(${media.fileSize}), 0)::text`,
-    })
-    .from(users)
-    .leftJoin(
-      media,
-      and(eq(media.uploadedBy, users.id), isNull(media.deletedAt))
-    )
-    .groupBy(users.id, users.displayName, users.username)
-    .orderBy(asc(users.createdAt));
-
-  const earliestMilestoneRows = await db
-    .select({
-      title: specialDates.title,
-      date: specialDates.date,
-    })
-    .from(specialDates)
-    .orderBy(asc(specialDates.date))
-    .limit(1);
-
-  const recentMedia = await listMediaItems({
-    userId,
-    type: "all",
-    sort: "newest",
-    limit: 12,
-    page: 1,
-  });
-
-  const featuredMedia = await listMediaItems({
-    userId,
-    type: "all",
-    favoritesOnly: true,
-    sort: "newest",
-    limit: 8,
-    page: 1,
-  });
-
-  const recentActivity = await db
-    .select({
-      id: activityLogs.id,
-      action: activityLogs.action,
-      targetType: activityLogs.targetType,
-      summary: activityLogs.summary,
-      createdAt: activityLogs.createdAt,
-      userDisplayName: users.displayName,
-    })
-    .from(activityLogs)
-    .leftJoin(users, eq(activityLogs.userId, users.id))
-    .orderBy(desc(activityLogs.createdAt))
-    .limit(10);
-
-  // "On This Day" memories captured/uploaded around today's month & day (any year)
-  const now = new Date();
-  const month = now.getMonth() + 1;
-  const day = now.getDate();
-  const onThisDayIds = await db
-    .select({ id: media.id })
     .from(media)
     .where(
       and(
         isNull(media.deletedAt),
-        sql`EXTRACT(MONTH FROM COALESCE(${media.capturedAt}, ${media.createdAt})) = ${month}`,
-        sql`EXTRACT(DAY FROM COALESCE(${media.capturedAt}, ${media.createdAt})) = ${day}`,
-        sql`EXTRACT(YEAR FROM COALESCE(${media.capturedAt}, ${media.createdAt})) < ${now.getFullYear()}`
+        params.type ? eq(media.mediaType, params.type) : undefined
       )
     )
-    .limit(6);
+    .groupBy(sql`1`)
+    .orderBy(sql`1 DESC`);
+  return rows.map(({ coverId, ...row }) => ({
+    ...row,
+    coverUrl: `/api/media/${coverId}/thumbnail`,
+  }));
+}
 
-  let onThisDayItems: MediaItemDTO[] = [];
-  if (onThisDayIds.length > 0) {
-    const ids = onThisDayIds.map((o) => o.id);
-    const otdRows = await db
-      .select({
-        id: media.id,
-        driveFileId: media.driveFileId,
-        fileName: media.fileName,
-        mimeType: media.mimeType,
-        fileSize: media.fileSize,
-        mediaType: media.mediaType,
-        width: media.width,
-        height: media.height,
-        durationSeconds: media.durationSeconds,
-        capturedAt: media.capturedAt,
-        createdAt: media.createdAt,
-        albumId: media.albumId,
-        albumName: albums.name,
-        uploaderId: users.id,
-        uploaderUsername: users.username,
-        uploaderDisplayName: users.displayName,
-      })
-      .from(media)
-      .innerJoin(users, eq(media.uploadedBy, users.id))
-      .leftJoin(albums, eq(media.albumId, albums.id))
-      .where(inArray(media.id, ids))
-      .orderBy(desc(media.createdAt));
+export async function getDashboardSummary(userId: string, timeZone: string) {
+  const db = getDb();
+  const active = isNull(media.deletedAt);
+  const localDay = sql`(${takenAt} AT TIME ZONE ${timeZone})`;
+  const today = sql`(now() AT TIME ZONE ${timeZone})`;
 
-    onThisDayItems = otdRows.map((r) => ({
-      id: r.id,
-      driveFileId: r.driveFileId,
-      fileName: r.fileName,
-      mimeType: r.mimeType,
-      fileSize: Number(r.fileSize),
-      mediaType: r.mediaType === "video" ? "video" : "photo",
-      width: r.width,
-      height: r.height,
-      durationSeconds: r.durationSeconds,
-      capturedAt: r.capturedAt ? r.capturedAt.toISOString() : null,
-      createdAt: r.createdAt.toISOString(),
-      albumId: r.albumId,
-      albumName: r.albumName ?? null,
-      uploadedBy: {
-        id: r.uploaderId,
-        username: r.uploaderUsername,
-        displayName: r.uploaderDisplayName,
-      },
-      isFavorite: false,
-      thumbnailUrl: `/api/media/${r.id}/thumbnail`,
-      streamUrl: `/api/media/${r.id}/stream`,
-      downloadUrl: `/api/media/${r.id}/download`,
-    }));
-  }
-
-  const milestone = earliestMilestoneRows[0] ?? null;
+  const [counts, albumCount, uploaders, milestones, photos, videos, favorites, onThisDay, months, activity] =
+    await Promise.all([
+      db
+        .select({
+          totalPhotos: sql<number>`count(*) filter (where ${media.mediaType} = 'photo')::int`,
+          totalVideos: sql<number>`count(*) filter (where ${media.mediaType} = 'video')::int`,
+          totalBytes: sql<string>`coalesce(sum(${media.fileSize}), 0)::text`,
+        })
+        .from(media)
+        .where(active),
+      db.select({ count: sql<number>`count(*)::int` }).from(albums),
+      db
+        .select({
+          userId: users.id,
+          displayName: users.displayName,
+          count: sql<number>`count(${media.id})::int`,
+        })
+        .from(users)
+        .leftJoin(media, and(eq(media.uploadedBy, users.id), active))
+        .groupBy(users.id)
+        .orderBy(asc(users.createdAt)),
+      db
+        .select({ title: specialDates.title, date: specialDates.date })
+        .from(specialDates)
+        .orderBy(asc(specialDates.date))
+        .limit(1),
+      selectMedia(userId, and(active, eq(media.mediaType, "photo")), ORDER.newest, 12),
+      selectMedia(userId, and(active, eq(media.mediaType, "video")), ORDER.newest, 4),
+      selectMedia(userId, and(active, isFavoriteOf(userId)), ORDER.newest, 12),
+      selectMedia(
+        userId,
+        and(
+          active,
+          sql`to_char(${localDay}, 'MM-DD') = to_char(${today}, 'MM-DD')`,
+          sql`${localDay} < date_trunc('year', ${today})`
+        ),
+        ORDER.captured_desc,
+        8
+      ),
+      listMediaMonths({ timeZone }),
+      db
+        .select({
+          id: activityLogs.id,
+          action: activityLogs.action,
+          summary: activityLogs.summary,
+          createdAt: activityLogs.createdAt,
+        })
+        .from(activityLogs)
+        .orderBy(desc(activityLogs.createdAt))
+        .limit(6),
+    ]);
 
   return {
-    totalPhotos: counts?.totalPhotos ?? 0,
-    totalVideos: counts?.totalVideos ?? 0,
-    totalBytes: Number(counts?.totalBytes ?? "0"),
-    totalAlbums: albumCount?.count ?? 0,
-    trashCount: trashRow?.count ?? 0,
-    uploaderBreakdown: uploaderRows.map((u) => ({
-      userId: u.userId,
-      displayName: u.displayName,
-      username: u.username,
-      count: u.count,
-      bytes: Number(u.bytes),
-    })),
-    primaryMilestone: milestone
-      ? { title: milestone.title, date: milestone.date }
-      : null,
-    onThisDay: onThisDayItems,
-    recentMedia: recentMedia.items,
-    featuredMedia:
-      featuredMedia.items.length > 0
-        ? featuredMedia.items
-        : recentMedia.items.slice(0, 6),
-    recentActivity: recentActivity.map((a) => ({
-      id: a.id,
-      action: a.action,
-      targetType: a.targetType,
-      summary: a.summary,
-      createdAt: a.createdAt.toISOString(),
-      actorName: a.userDisplayName ?? "System",
-    })),
+    totalPhotos: counts[0]?.totalPhotos ?? 0,
+    totalVideos: counts[0]?.totalVideos ?? 0,
+    totalBytes: Number(counts[0]?.totalBytes ?? "0"),
+    totalAlbums: albumCount[0]?.count ?? 0,
+    uploaders,
+    primaryMilestone: milestones[0] ?? null,
+    recentPhotos: photos,
+    recentVideos: videos,
+    featured: favorites.length > 0 ? favorites : photos.slice(0, 6),
+    onThisDay,
+    months: months.slice(0, 12),
+    recentActivity: activity.map((a) => ({ ...a, createdAt: a.createdAt.toISOString() })),
   };
 }
 
+export type DashboardSummary = Awaited<ReturnType<typeof getDashboardSummary>>;
+
 export async function listTrashedMedia() {
-  const db = getDb();
-  const rows = await db
+  const rows = await getDb()
     .select({
       id: media.id,
-      driveFileId: media.driveFileId,
       fileName: media.fileName,
       mimeType: media.mimeType,
       fileSize: media.fileSize,
@@ -414,105 +260,61 @@ export async function listTrashedMedia() {
     .from(media)
     .innerJoin(users, eq(media.uploadedBy, users.id))
     .where(isNotNull(media.deletedAt))
-    .orderBy(desc(media.deletedAt))
-    .limit(100);
+    .orderBy(desc(media.deletedAt));
 
   const now = Date.now();
   return rows.map((r) => {
-    const deletedMs = r.deletedAt ? r.deletedAt.getTime() : now;
-    const elapsedDays = Math.floor((now - deletedMs) / (24 * 60 * 60 * 1000));
+    const deletedAt = r.deletedAt ?? new Date();
+    const elapsedDays = Math.floor((now - deletedAt.getTime()) / 86_400_000);
     return {
-      id: r.id,
-      driveFileId: r.driveFileId,
-      fileName: r.fileName,
-      mimeType: r.mimeType,
-      fileSize: Number(r.fileSize),
+      ...r,
       mediaType: (r.mediaType === "video" ? "video" : "photo") as "photo" | "video",
-      durationSeconds: r.durationSeconds,
-      deletedAt: r.deletedAt ? r.deletedAt.toISOString() : new Date().toISOString(),
+      deletedAt: deletedAt.toISOString(),
       createdAt: r.createdAt.toISOString(),
       daysRemaining: Math.max(0, 30 - elapsedDays),
-      uploaderName: r.uploaderName,
       thumbnailUrl: `/api/media/${r.id}/thumbnail?includeTrashed=1`,
     };
   });
 }
 
-export async function listAlbumsWithStats() {
-  const db = getDb();
-  const rows = await db
+export async function listAlbumsWithStats(): Promise<AlbumSummary[]> {
+  // Written as "albums.id": drizzle drops the table name in single-table selects,
+  // which would make the correlated subqueries ambiguous.
+  const members = sql`FROM media m WHERE m.deleted_at IS NULL AND (
+    m.album_id = albums.id
+    OR EXISTS (SELECT 1 FROM album_media am WHERE am.album_id = albums.id AND am.media_id = m.id)
+  )`;
+  const rows = await getDb()
     .select({
       id: albums.id,
       name: albums.name,
       description: albums.description,
-      coverMediaId: albums.coverMediaId,
       createdAt: albums.createdAt,
       updatedAt: albums.updatedAt,
+      itemCount: sql<number>`(SELECT count(*)::int ${members})`,
+      previewIds: sql<string[]>`ARRAY(
+        SELECT m.id ${members}
+        ORDER BY (m.id = albums.cover_media_id) DESC NULLS LAST, m.created_at DESC LIMIT 3
+      )`,
     })
     .from(albums)
     .orderBy(desc(albums.updatedAt));
 
-  const results = await Promise.all(
-    rows.map(async (album) => {
-      const linkRows = await db
-        .select({ mediaId: albumMedia.mediaId })
-        .from(albumMedia)
-        .where(eq(albumMedia.albumId, album.id));
-      const linkIds = linkRows.map((l) => l.mediaId);
-
-      const whereClause =
-        linkIds.length > 0
-          ? and(
-              isNull(media.deletedAt),
-              or(eq(media.albumId, album.id), inArray(media.id, linkIds))
-            )
-          : and(isNull(media.deletedAt), eq(media.albumId, album.id));
-
-      const [stat] = await db
-        .select({
-          count: sql<number>`count(*)::int`,
-        })
-        .from(media)
-        .where(whereClause);
-
-      let coverId = album.coverMediaId;
-      if (coverId) {
-        const [activeCover] = await db
-          .select({ id: media.id })
-          .from(media)
-          .where(and(eq(media.id, coverId), isNull(media.deletedAt)))
-          .limit(1);
-        if (!activeCover) coverId = null;
-      }
-      if (!coverId) {
-        const [firstMedia] = await db
-          .select({ id: media.id })
-          .from(media)
-          .where(whereClause)
-          .orderBy(desc(media.createdAt))
-          .limit(1);
-        coverId = firstMedia?.id ?? null;
-      }
-
-      return {
-        id: album.id,
-        name: album.name,
-        description: album.description,
-        coverMediaId: coverId,
-        coverUrl: coverId ? `/api/media/${coverId}/thumbnail` : null,
-        itemCount: stat?.count ?? 0,
-        createdAt: album.createdAt.toISOString(),
-        updatedAt: album.updatedAt.toISOString(),
-      };
-    })
-  );
-
-  return results;
+  return rows.map(({ previewIds, ...row }) => {
+    const [cover, ...rest] = previewIds.map((id) => `/api/media/${id}/thumbnail`);
+    return {
+      ...row,
+      coverMediaId: previewIds[0] ?? null,
+      coverUrl: cover ?? null,
+      previewUrls: rest,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+    };
+  });
 }
 
 export async function listSpecialDates() {
-  const db = getDb();
-  const rows = await db
+  const rows = await getDb()
     .select({
       id: specialDates.id,
       title: specialDates.title,
@@ -526,10 +328,7 @@ export async function listSpecialDates() {
     .orderBy(desc(specialDates.date));
 
   return rows.map((r) => ({
-    id: r.id,
-    title: r.title,
-    date: r.date,
-    note: r.note,
+    ...r,
     createdByName: r.createdByName ?? "Owner",
     createdAt: r.createdAt.toISOString(),
   }));

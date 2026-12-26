@@ -24,6 +24,7 @@ export async function GET(
 
   const url = new URL(req.url);
   const includeTrashed = url.searchParams.get("includeTrashed") === "1";
+  const large = url.searchParams.get("size") === "large";
 
   try {
     const db = getDb();
@@ -50,7 +51,7 @@ export async function GET(
 
     // Auth-gated ETag: repeat scrolls return instant 304 without re-fetching Drive bytes,
     // while logged-out requests ALWAYS hit requireApiSession above and receive 401.
-    const etag = `"om-thumb-${row.id}-${row.driveThumbnailFileId ?? "raw"}-${row.deletedAt ? "t" : "a"}"`;
+    const etag = `"om-thumb-${row.id}-${row.driveThumbnailFileId ?? "raw"}-${row.deletedAt ? "t" : "a"}-${large ? "l" : "s"}"`;
     const baseHeaders: Record<string, string> = {
       "Cache-Control": "private, no-cache, must-revalidate",
       Vary: "Cookie",
@@ -62,8 +63,22 @@ export async function GET(
       return new Response(null, { status: 304, headers: baseHeaders });
     }
 
+    // Full-screen viewing: Google's 2048px rendition, far lighter than the original file
+    if (large) {
+      const preview = await fetchDriveThumbnailFallback(row.driveFileId, 2048).catch(() => null);
+      if (preview) {
+        return new Response(preview.body, {
+          status: 200,
+          headers: {
+            ...baseHeaders,
+            "Content-Type": preview.headers.get("content-type") || "image/jpeg",
+          },
+        });
+      }
+    }
+
     // 1. Prefer dedicated private thumbnail stored in Thumbnails/ folder
-    if (row.driveThumbnailFileId) {
+    if (row.driveThumbnailFileId && !(large && row.mediaType === "photo")) {
       const thumbRes = await streamDriveFile(row.driveThumbnailFileId, null).catch(() => null);
       if (thumbRes?.ok) {
         return new Response(thumbRes.body, {
@@ -77,8 +92,8 @@ export async function GET(
     }
 
     // 2. Fallback to Google Drive server-fetched thumbnailLink (never exposed raw to client)
-    const fallbackRes = await fetchDriveThumbnailFallback(row.driveFileId).catch(() => null);
-    if (fallbackRes?.ok) {
+    const fallbackRes = await fetchDriveThumbnailFallback(row.driveFileId, 640).catch(() => null);
+    if (fallbackRes) {
       return new Response(fallbackRes.body, {
         status: 200,
         headers: {

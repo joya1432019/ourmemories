@@ -1,12 +1,13 @@
 import { NextResponse } from "next/server";
 import { and, eq, isNull } from "drizzle-orm";
 import { getDb } from "@/db";
-import { albumMedia, albums, favorites, media, users } from "@/db/schema";
+import { albumMedia, albums, media } from "@/db/schema";
 import { logActivity } from "@/lib/activity";
 import { requireApiSession } from "@/lib/auth";
 import { verifyCsrf } from "@/lib/csrf";
 import { DriveApiError, DriveNotConnectedError, trashDriveFile } from "@/lib/drive";
 import { logger } from "@/lib/logger";
+import { getMediaItem } from "@/lib/media-queries";
 import { isUuid, mediaPatchSchema, sanitizeFileName } from "@/lib/validation";
 
 export const runtime = "nodejs";
@@ -25,76 +26,11 @@ export async function GET(
   }
 
   try {
-    const db = getDb();
-    const rows = await db
-      .select({
-        id: media.id,
-        driveFileId: media.driveFileId,
-        fileName: media.fileName,
-        mimeType: media.mimeType,
-        fileSize: media.fileSize,
-        mediaType: media.mediaType,
-        width: media.width,
-        height: media.height,
-        durationSeconds: media.durationSeconds,
-        capturedAt: media.capturedAt,
-        createdAt: media.createdAt,
-        albumId: media.albumId,
-        albumName: albums.name,
-        uploaderId: users.id,
-        uploaderUsername: users.username,
-        uploaderDisplayName: users.displayName,
-      })
-      .from(media)
-      .innerJoin(users, eq(media.uploadedBy, users.id))
-      .leftJoin(albums, eq(media.albumId, albums.id))
-      .where(and(eq(media.id, id), isNull(media.deletedAt)))
-      .limit(1);
-
-    const r = rows[0];
-    if (!r) {
+    const item = await getMediaItem(session.userId, id);
+    if (!item) {
       return NextResponse.json({ error: "Media not found." }, { status: 404 });
     }
-
-    const [fav] = await db
-      .select({ id: favorites.id })
-      .from(favorites)
-      .where(and(eq(favorites.userId, session.userId), eq(favorites.mediaId, r.id)))
-      .limit(1);
-
-    const albumLinks = await db
-      .select({ albumId: albumMedia.albumId, albumName: albums.name })
-      .from(albumMedia)
-      .innerJoin(albums, eq(albumMedia.albumId, albums.id))
-      .where(eq(albumMedia.mediaId, r.id));
-
-    return NextResponse.json({
-      item: {
-        id: r.id,
-        driveFileId: r.driveFileId,
-        fileName: r.fileName,
-        mimeType: r.mimeType,
-        fileSize: Number(r.fileSize),
-        mediaType: r.mediaType,
-        width: r.width,
-        height: r.height,
-        durationSeconds: r.durationSeconds,
-        capturedAt: r.capturedAt ? r.capturedAt.toISOString() : null,
-        createdAt: r.createdAt.toISOString(),
-        albumId: r.albumId,
-        albumName: r.albumName ?? null,
-        albums: albumLinks,
-        uploadedBy: {
-          id: r.uploaderId,
-          username: r.uploaderUsername,
-          displayName: r.uploaderDisplayName,
-        },
-        isFavorite: Boolean(fav),
-        thumbnailUrl: `/api/media/${r.id}/thumbnail`,
-        streamUrl: `/api/media/${r.id}/stream`,
-        downloadUrl: `/api/media/${r.id}/download`,
-      },
-    });
+    return NextResponse.json({ item });
   } catch (err) {
     logger.error("media.get_error", { error: err, id });
     return NextResponse.json({ error: "Unable to load media item." }, { status: 500 });
@@ -178,7 +114,7 @@ export async function PATCH(
         .onConflictDoNothing();
     }
 
-    return NextResponse.json({ ok: true });
+    return NextResponse.json({ ok: true, fileName: updates.fileName });
   } catch (err) {
     logger.error("media.patch_error", { error: err, id });
     return NextResponse.json({ error: "Unable to update media." }, { status: 500 });
@@ -238,6 +174,7 @@ export async function DELETE(
       });
     }
 
+    // Album links stay in place so a restored item returns to its albums.
     await db.transaction(async (tx) => {
       await tx
         .update(media)
@@ -248,8 +185,6 @@ export async function DELETE(
         .update(albums)
         .set({ coverMediaId: null })
         .where(eq(albums.coverMediaId, existing.id));
-
-      await tx.delete(albumMedia).where(eq(albumMedia.mediaId, existing.id));
     });
 
     await logActivity({

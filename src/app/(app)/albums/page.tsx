@@ -3,9 +3,9 @@ import { listAlbumsWithStats } from "@/lib/media-queries";
 import { AlbumsClient } from "@/components/AlbumsClient";
 
 export const dynamic = "force-dynamic";
+export const metadata = { title: "Albums" };
 
 export default async function AlbumsPage() {
   await requirePageSession();
-  const albums = await listAlbumsWithStats();
-  return <AlbumsClient initialAlbums={albums} />;
+  return <AlbumsClient albums={await listAlbumsWithStats()} />;
 }

@@ -1,742 +1,481 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { AnimatePresence, motion, type PanInfo } from "motion/react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { motion, useTransform } from "motion/react";
 import {
-  Check,
   ChevronLeft,
   ChevronRight,
   Download,
   FolderPlus,
+  Heart,
   Info,
   Pause,
-  Pencil,
   Play,
-  Star,
   Trash2,
   X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import type { AlbumSummary, MediaItem } from "@/types/api";
-import { formatBytes, formatDate, formatDuration } from "@/lib/format";
-import { ConfirmDialog } from "./ConfirmDialog";
-import { useToast } from "./ToastProvider";
+import type { MediaItem } from "@/types/api";
+import { cn, displayName } from "@/lib/format";
+import { publishMedia } from "@/lib/media-bus";
+import { rememberViewed } from "@/lib/recently-viewed";
+import { useMediaActions } from "@/lib/use-media-actions";
+import { SLIDE_GAP, useStageGestures } from "@/lib/use-stage-gestures";
+import { AlbumPicker } from "./AlbumPicker";
+import { ConfirmDialog } from "./Dialog";
+import type { MenuItem } from "./Menu";
+import { useDates } from "./TimeZone";
+import { VideoPlayer } from "./VideoPlayer";
+import { ViewerInfo } from "./ViewerInfo";
+
+const SLIDESHOW_MS = 4500;
+const FILMSTRIP_REACH = 14;
 
 interface MediaLightboxProps {
   items: MediaItem[];
-  activeIndex: number | null;
-  albums?: AlbumSummary[];
+  activeId: string | null;
+  onChange: (id: string) => void;
   onClose: () => void;
-  onIndexChange: (index: number) => void;
-  onItemUpdated: (item: MediaItem) => void;
-  onItemDeleted: (mediaId: string) => void;
-  onRemoveFromAlbum?: (mediaId: string) => Promise<void>;
+  /** Called as the viewer approaches the last loaded item. */
+  onNearEnd?: () => void;
+  albumId?: string;
+  extraItems?: (item: MediaItem) => MenuItem[];
 }
 
-const SLIDESHOW_MS = 4500;
+export function MediaLightbox(props: MediaLightboxProps) {
+  const index = props.items.findIndex((m) => m.id === props.activeId);
+  if (index < 0) return null;
+  return <Viewer {...props} index={index} />;
+}
 
-export function MediaLightbox({
+function Viewer({
   items,
-  activeIndex,
-  albums = [],
+  index,
+  onChange,
   onClose,
-  onIndexChange,
-  onItemUpdated,
-  onItemDeleted,
-  onRemoveFromAlbum,
-}: MediaLightboxProps) {
-  const { toast } = useToast();
+  onNearEnd,
+  albumId,
+  extraItems,
+}: MediaLightboxProps & { index: number }) {
+  const item = items[index]!;
+  const isPhoto = item.mediaType === "photo";
+  const dates = useDates();
+  const actions = useMediaActions();
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [chrome, setChrome] = useState(true);
   const [showInfo, setShowInfo] = useState(false);
-  const [showAlbumPicker, setShowAlbumPicker] = useState(false);
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [mediaLoadError, setMediaLoadError] = useState(false);
   const [zoomed, setZoomed] = useState(false);
-  const [slideshowPlaying, setSlideshowPlaying] = useState(false);
-  const [editingName, setEditingName] = useState(false);
-  const [nameDraft, setNameDraft] = useState("");
-  const filmstripRef = useRef<HTMLDivElement | null>(null);
+  const [slideshow, setSlideshow] = useState(false);
+  const [albumFor, setAlbumFor] = useState<string[] | null>(null);
+  const [albumsVersion, setAlbumsVersion] = useState(0);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const pending = useRef<number | null>(null);
+  const stage = useRef<HTMLDivElement>(null);
 
-  const item = activeIndex !== null ? items[activeIndex] ?? null : null;
-  const hasPrev = activeIndex !== null && activeIndex > 0;
-  const hasNext = activeIndex !== null && activeIndex < items.length - 1;
+  const gestures = useStageGestures(stage, {
+    zoomable: isPhoto,
+    hasPrev: index > 0,
+    hasNext: index < items.length - 1,
+    onStep: (direction) => void step(direction),
+    onDismiss: onClose,
+    onTap: () => setChrome((v) => !v),
+    onZoomChange: setZoomed,
+  });
+  const { trackX, pullY, resetZoom, slide } = gestures;
+  const backdrop = useTransform(pullY, [0, 320], [1, 0.25]);
 
-  // Derived reset pattern (avoids cascading setState inside useEffect)
-  const [prevItemId, setPrevItemId] = useState<string | null>(item?.id ?? null);
-  if ((item?.id ?? null) !== prevItemId) {
-    setPrevItemId(item?.id ?? null);
-    if (mediaLoadError) setMediaLoadError(false);
-    if (showAlbumPicker) setShowAlbumPicker(false);
-    if (zoomed) setZoomed(false);
-    if (editingName) setEditingName(false);
-    if (item && item.fileName !== nameDraft) setNameDraft(item.fileName);
-  }
+  const step = async (direction: 1 | -1) => {
+    // Pressing again mid-slide jumps ahead instead of waiting for the animation.
+    const from = pending.current ?? index;
+    const next = items[from + direction];
+    if (!next) return;
+    const interrupted = pending.current !== null;
+    pending.current = from + direction;
+    if (!interrupted) {
+      resetZoom();
+      await slide(direction);
+      const landed = items[pending.current];
+      pending.current = null;
+      if (landed) onChange(landed.id);
+    }
+  };
 
-  const handlePrev = useCallback(() => {
-    if (hasPrev && activeIndex !== null) onIndexChange(activeIndex - 1);
-  }, [hasPrev, activeIndex, onIndexChange]);
+  useLayoutEffect(() => {
+    dialog.current!.showModal();
+    dialog.current!.focus();
+    const el = dialog.current!;
+    return () => el.close();
+  }, []);
 
-  const handleNext = useCallback(() => {
-    if (hasNext && activeIndex !== null) onIndexChange(activeIndex + 1);
-  }, [hasNext, activeIndex, onIndexChange]);
+  // The new item is now the centre slide, so the strip goes back to rest in the same frame.
+  useLayoutEffect(() => {
+    trackX.jump(0);
+  }, [item.id, trackX]);
 
-  // Auto-advance slideshow for photos
+  const nearEnd = useEffectEvent(() => {
+    if (index >= items.length - 5) onNearEnd?.();
+  });
   useEffect(() => {
-    if (!slideshowPlaying || !item || confirmDeleteOpen) return;
-    if (item.mediaType === "video") return;
-    const timer = setTimeout(() => {
-      if (hasNext && activeIndex !== null) onIndexChange(activeIndex + 1);
-      else if (items.length > 1) onIndexChange(0);
-      else setSlideshowPlaying(false);
-    }, SLIDESHOW_MS);
-    return () => clearTimeout(timer);
-  }, [
-    slideshowPlaying,
-    item,
-    confirmDeleteOpen,
-    hasNext,
-    activeIndex,
-    items.length,
-    onIndexChange,
-  ]);
-
-  // Center active thumbnail in filmstrip
-  useEffect(() => {
-    if (!item || !filmstripRef.current) return;
-    const el = filmstripRef.current.querySelector<HTMLButtonElement>(
-      `[data-thumb-id="${item.id}"]`
-    );
-    el?.scrollIntoView({ behavior: "smooth", inline: "center", block: "nearest" });
+    nearEnd();
+    rememberViewed(item);
   }, [item]);
 
+  const advance = useEffectEvent(() => {
+    if (index < items.length - 1) void step(1);
+    else onChange(items[0]!.id);
+  });
   useEffect(() => {
-    if (!item || confirmDeleteOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (editingName) return;
-      if (e.key === "Escape") onClose();
-      else if (e.key === "ArrowLeft") handlePrev();
-      else if (e.key === "ArrowRight") handleNext();
-      else if (e.key.toLowerCase() === "i") setShowInfo((v) => !v);
-      else if (e.key === " ") {
-        e.preventDefault();
-        if (item.mediaType === "photo") setSlideshowPlaying((v) => !v);
-      }
+    if (!slideshow || !isPhoto || confirming || albumFor) return;
+    const timer = setTimeout(advance, SLIDESHOW_MS);
+    return () => clearTimeout(timer);
+  }, [slideshow, isPhoto, confirming, albumFor, item.id]);
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.metaKey || e.ctrlKey || e.altKey || confirming || albumFor) return;
+    if ((e.target as Element).closest("input:not([type=range]), textarea, [role=menu]")) return;
+    const keys: Record<string, () => void> = {
+      ArrowLeft: () => void step(-1),
+      ArrowRight: () => void step(1),
+      i: () => setShowInfo((v) => !v),
+      h: () => void actions.toggleFavorite(item),
+      d: () => void actions.download([item]),
+      Delete: () => setConfirming(true),
+      Backspace: () => setConfirming(true),
+      ...(isPhoto && {
+        s: () => setSlideshow((v) => !v),
+        "+": () => gestures.zoomTo(gestures.scale.get() * 1.6, undefined, true),
+        "=": () => gestures.zoomTo(gestures.scale.get() * 1.6, undefined, true),
+        "-": () => gestures.zoomTo(gestures.scale.get() / 1.6, undefined, true),
+        "0": () => gestures.zoomTo(1, undefined, true),
+      }),
     };
-    window.addEventListener("keydown", onKey);
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      document.body.style.overflow = prevOverflow;
-    };
-  }, [item, confirmDeleteOpen, editingName, onClose, handlePrev, handleNext]);
-
-  const handleDragEnd = (
-    _event: MouseEvent | TouchEvent | PointerEvent,
-    info: PanInfo
-  ) => {
-    if (zoomed) return;
-    if (info.offset.x < -75 || info.velocity.x < -450) {
-      handleNext();
-    } else if (info.offset.x > 75 || info.velocity.x > 450) {
-      handlePrev();
-    }
+    const action = keys[e.key];
+    if (!action) return;
+    e.preventDefault();
+    action();
   };
 
-  const toggleFavorite = async () => {
-    if (!item || busy) return;
-    const optimistic = !item.isFavorite;
-    onItemUpdated({ ...item, isFavorite: optimistic });
-    try {
-      const res = await fetch(`/api/media/${item.id}/favorite`, {
-        method: "POST",
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Unable to update favorite");
-      onItemUpdated({ ...item, isFavorite: Boolean(data.isFavorite) });
-      toast(data.isFavorite ? "Added to favorites" : "Removed from favorites");
-    } catch (err) {
-      onItemUpdated({ ...item, isFavorite: !optimistic });
-      toast(err instanceof Error ? err.message : "Action failed", "error");
-    }
-  };
-
-  const addToAlbum = async (albumId: string, albumName: string) => {
-    if (!item || busy) return;
+  const confirmTrash = async () => {
     setBusy(true);
-    try {
-      const res = await fetch(`/api/albums/${albumId}/media`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mediaIds: [item.id] }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Unable to add to album");
-      onItemUpdated({ ...item, albumId, albumName });
-      toast(`Added to "${albumName}"`);
-      setShowAlbumPicker(false);
-    } catch (err) {
-      toast(err instanceof Error ? err.message : "Action failed", "error");
-    } finally {
-      setBusy(false);
-    }
+    const neighbour = items[index + 1] ?? items[index - 1];
+    const [removed] = await actions.moveToTrash([item.id]);
+    setBusy(false);
+    setConfirming(false);
+    if (!removed) return;
+    if (neighbour) onChange(neighbour.id);
+    else onClose();
+    publishMedia({ kind: "remove", ids: [removed] });
   };
 
-  const saveRename = async () => {
-    if (!item || !nameDraft.trim() || nameDraft.trim() === item.fileName) {
-      setEditingName(false);
-      return;
-    }
-    setBusy(true);
-    try {
-      const res = await fetch(`/api/media/${item.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ fileName: nameDraft.trim() }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Rename failed");
-      onItemUpdated({ ...item, fileName: nameDraft.trim() });
-      setEditingName(false);
-      toast("Memory renamed");
-    } catch (err) {
-      toast(err instanceof Error ? err.message : "Unable to rename", "error");
-    } finally {
-      setBusy(false);
-    }
-  };
+  const name = displayName(item.fileName);
+  const strip = items.slice(Math.max(0, index - FILMSTRIP_REACH), index + FILMSTRIP_REACH + 1);
 
-  const confirmDelete = async () => {
-    if (!item) return;
-    setBusy(true);
-    try {
-      const res = await fetch(`/api/media/${item.id}`, { method: "DELETE" });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || "Delete failed");
-      setConfirmDeleteOpen(false);
-      toast("Moved to Trash (recoverable for 30 days)", "info");
-      onItemDeleted(item.id);
-    } catch (err) {
-      toast(err instanceof Error ? err.message : "Unable to move to Trash", "error");
-      setConfirmDeleteOpen(false);
-    } finally {
-      setBusy(false);
-    }
-  };
+  const mainActions = (
+    <>
+      <button
+        type="button"
+        className="icon-btn"
+        aria-label={item.isFavorite ? "Remove from favorites" : "Add to favorites"}
+        aria-pressed={item.isFavorite}
+        title="Favorite (H)"
+        onClick={() => void actions.toggleFavorite(item)}
+      >
+        <motion.span
+          key={String(item.isFavorite)}
+          initial={{ scale: 0.7 }}
+          animate={{ scale: 1 }}
+          transition={{ type: "spring", stiffness: 500, damping: 18 }}
+        >
+          <Heart className={cn("size-5", item.isFavorite && "fill-current")} />
+        </motion.span>
+      </button>
+      <button
+        type="button"
+        className="icon-btn"
+        aria-label="Add to album"
+        title="Add to album"
+        onClick={() => setAlbumFor([item.id])}
+      >
+        <FolderPlus className="size-5" />
+      </button>
+      <button
+        type="button"
+        className="icon-btn"
+        aria-label="Download original"
+        title="Download original (D)"
+        onClick={() => void actions.download([item])}
+      >
+        <Download className="size-5" />
+      </button>
+      <button
+        type="button"
+        className="icon-btn"
+        aria-label="Details"
+        aria-pressed={showInfo}
+        title="Details (I)"
+        onClick={() => setShowInfo((v) => !v)}
+      >
+        <Info className="size-5" />
+      </button>
+      <button
+        type="button"
+        className="icon-btn"
+        aria-label="Move to Trash"
+        title="Move to Trash (Delete)"
+        onClick={() => setConfirming(true)}
+      >
+        <Trash2 className="size-5" />
+      </button>
+    </>
+  );
 
   return (
-    <>
-      <AnimatePresence>
-        {item && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2 }}
-            className="fixed inset-0 z-[70] flex flex-col bg-[#040203]/97 backdrop-blur-xl"
-            role="dialog"
-            aria-modal="true"
-            aria-label={item.fileName}
+    <dialog
+      ref={dialog}
+      tabIndex={-1}
+      aria-label={name}
+      onKeyDown={onKeyDown}
+      onCancel={(e) => {
+        if (e.target !== e.currentTarget) return;
+        e.preventDefault();
+        if (showInfo) setShowInfo(false);
+        else onClose();
+      }}
+      onClose={() => dialog.current && !dialog.current.open && onClose()}
+      className="on-dark fixed inset-0 m-0 h-dvh max-h-none w-screen max-w-none overflow-hidden bg-transparent text-ink outline-none"
+    >
+      <motion.div style={{ opacity: backdrop }} className="absolute inset-0 bg-[#080707]" />
+
+      <div className="relative flex h-full">
+        <div className="relative flex min-w-0 flex-1 flex-col">
+          <header
+            className={cn(
+              "absolute inset-x-0 top-0 z-10 flex items-center gap-2 bg-linear-to-b from-black/60 to-transparent px-2 pb-8 pt-[max(0.5rem,env(safe-area-inset-top))] transition-opacity duration-200 sm:px-4",
+              !chrome && "pointer-events-none opacity-0",
+            )}
           >
-            {/* Slideshow progress bar */}
-            {slideshowPlaying && item.mediaType === "photo" && (
-              <motion.div
-                key={`progress-${item.id}`}
-                initial={{ scaleX: 0 }}
-                animate={{ scaleX: 1 }}
-                transition={{ duration: SLIDESHOW_MS / 1000, ease: "linear" }}
-                className="h-0.5 origin-left bg-gradient-to-r from-burgundy-glow via-gold to-gold-soft"
-              />
-            )}
-
-            {/* Top Chrome Bar */}
-            <div className="flex items-center justify-between gap-2 border-b border-cream/8 px-3 py-2.5 sm:gap-4 sm:px-6 sm:py-3">
-              <div className="min-w-0">
-                <p className="truncate font-display text-lg text-cream sm:text-xl">
-                  {item.fileName}
-                </p>
-                <p className="truncate text-[11px] text-stone-warm sm:text-xs">
-                  {activeIndex !== null ? `${activeIndex + 1} / ${items.length} · ` : ""}
-                  {formatDate(item.capturedAt || item.createdAt)} ·{" "}
-                  <span className="text-cream-muted">{item.uploadedBy.displayName}</span>
-                </p>
-              </div>
-
-              <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
-                {item.mediaType === "photo" && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => setSlideshowPlaying((v) => !v)}
-                      title={slideshowPlaying ? "Pause slideshow (Space)" : "Play slideshow (Space)"}
-                      className={`hidden rounded-xl border p-2 transition sm:inline-flex ${
-                        slideshowPlaying
-                          ? "border-gold/50 bg-gold/15 text-gold"
-                          : "border-cream/10 bg-cream/5 text-cream-muted hover:text-cream"
-                      }`}
-                    >
-                      {slideshowPlaying ? (
-                        <Pause className="h-4 w-4" />
-                      ) : (
-                        <Play className="h-4 w-4" />
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setZoomed((z) => !z)}
-                      title={zoomed ? "Reset zoom" : "Zoom in"}
-                      className={`rounded-xl border p-2 transition ${
-                        zoomed
-                          ? "border-gold/50 bg-gold/15 text-gold"
-                          : "border-cream/10 bg-cream/5 text-cream-muted hover:text-cream"
-                      }`}
-                    >
-                      {zoomed ? (
-                        <ZoomOut className="h-4 w-4" />
-                      ) : (
-                        <ZoomIn className="h-4 w-4" />
-                      )}
-                    </button>
-                  </>
-                )}
-
+            <button
+              type="button"
+              className="icon-btn text-ink"
+              aria-label="Close"
+              title="Close (Esc)"
+              onClick={onClose}
+            >
+              <X className="size-6" />
+            </button>
+            <div className="min-w-0 flex-1 leading-tight">
+              <p className="truncate">
+                {dates.date(item.capturedAt ?? item.createdAt, { dateStyle: "long" })}
+              </p>
+              <p className="truncate text-sm text-ink-2">{name}</p>
+            </div>
+            {isPhoto && (
+              <>
                 <button
                   type="button"
-                  onClick={toggleFavorite}
-                  title={item.isFavorite ? "Remove favorite" : "Add to favorites"}
-                  className={`rounded-xl border p-2 transition active:scale-90 ${
-                    item.isFavorite
-                      ? "border-gold/50 bg-gold/15 text-gold"
-                      : "border-cream/10 bg-cream/5 text-cream-muted hover:text-cream"
-                  }`}
+                  className="icon-btn"
+                  aria-label={slideshow ? "Stop slideshow" : "Play slideshow"}
+                  aria-pressed={slideshow}
+                  title="Slideshow (S)"
+                  onClick={() => setSlideshow((v) => !v)}
                 >
-                  <Star className={`h-4 w-4 ${item.isFavorite ? "fill-gold" : ""}`} />
+                  {slideshow ? <Pause className="size-5" /> : <Play className="size-5" />}
                 </button>
+                <button
+                  type="button"
+                  className="icon-btn hidden sm:inline-grid"
+                  aria-label={zoomed ? "Zoom out" : "Zoom in"}
+                  title="Zoom (+ and −)"
+                  onClick={() => gestures.toggleZoom()}
+                >
+                  {zoomed ? <ZoomOut className="size-5" /> : <ZoomIn className="size-5" />}
+                </button>
+              </>
+            )}
+            <div className="hidden sm:flex">{mainActions}</div>
+          </header>
 
-                {albums.length > 0 && (
-                  <div className="relative">
-                    <button
-                      type="button"
-                      onClick={() => setShowAlbumPicker((v) => !v)}
-                      title="Add to album"
-                      className="rounded-xl border border-cream/10 bg-cream/5 p-2 text-cream-muted transition hover:text-cream active:scale-90"
+          <div
+            ref={stage}
+            {...gestures.handlers}
+            className={cn(
+              "relative min-h-0 flex-1 touch-none select-none overflow-hidden",
+              zoomed && "cursor-grab active:cursor-grabbing",
+            )}
+          >
+            <motion.div style={{ x: trackX, y: pullY }} className="absolute inset-0">
+              {[-1, 0, 1].map((offset) => {
+                const slideItem = items[index + offset];
+                return (
+                  slideItem && (
+                    <div
+                      key={slideItem.id}
+                      aria-hidden={offset !== 0}
+                      className="absolute inset-y-0 w-full"
+                      style={{ left: `calc(${offset} * (100% + ${SLIDE_GAP}px))` }}
                     >
-                      <FolderPlus className="h-4 w-4" />
-                    </button>
-                    <AnimatePresence>
-                      {showAlbumPicker && (
+                      {offset === 0 ? (
                         <motion.div
-                          initial={{ opacity: 0, y: 6, scale: 0.96 }}
-                          animate={{ opacity: 1, y: 0, scale: 1 }}
-                          exit={{ opacity: 0, y: 4, scale: 0.96 }}
-                          className="glass-panel-gold absolute right-0 top-12 z-30 w-56 rounded-2xl p-2 shadow-2xl"
+                          className="absolute inset-0"
+                          style={{ scale: gestures.scale, x: gestures.panX, y: gestures.panY }}
                         >
-                          <p className="px-2.5 py-1 text-[10px] uppercase tracking-[0.18em] text-gold">
-                            Add to Album
-                          </p>
-                          <div className="mt-1 max-h-56 space-y-0.5 overflow-y-auto">
-                            {albums.map((a) => (
-                              <button
-                                key={a.id}
-                                type="button"
-                                onClick={() => addToAlbum(a.id, a.name)}
-                                className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-xs text-cream-muted transition hover:bg-cream/8 hover:text-cream"
-                              >
-                                <span className="truncate">{a.name}</span>
-                                <span className="ml-2 text-[10px] text-stone-warm tabular-nums">
-                                  {a.itemCount}
-                                </span>
-                              </button>
-                            ))}
-                          </div>
+                          <Slide item={slideItem} active fullSize={zoomed} />
                         </motion.div>
+                      ) : (
+                        <Slide item={slideItem} />
                       )}
-                    </AnimatePresence>
-                  </div>
-                )}
+                    </div>
+                  )
+                );
+              })}
+            </motion.div>
 
-                <a
-                  href={item.downloadUrl}
-                  title="Download original"
-                  className="hidden rounded-xl border border-cream/10 bg-cream/5 p-2 text-cream-muted transition hover:text-cream sm:inline-flex"
-                >
-                  <Download className="h-4 w-4" />
-                </a>
+            {index > 0 && !zoomed && (
+              <button
+                type="button"
+                aria-label="Previous"
+                onClick={() => void step(-1)}
+                className="icon-btn absolute left-3 top-1/2 hidden size-12 -translate-y-1/2 bg-black/35 text-ink sm:grid"
+              >
+                <ChevronLeft className="size-6" />
+              </button>
+            )}
+            {index < items.length - 1 && !zoomed && (
+              <button
+                type="button"
+                aria-label="Next"
+                onClick={() => void step(1)}
+                className="icon-btn absolute right-3 top-1/2 hidden size-12 -translate-y-1/2 bg-black/35 text-ink sm:grid"
+              >
+                <ChevronRight className="size-6" />
+              </button>
+            )}
+          </div>
 
-                <button
-                  type="button"
-                  onClick={() => setShowInfo((v) => !v)}
-                  title="Details & rename (I)"
-                  className={`rounded-xl border p-2 transition active:scale-90 ${
-                    showInfo
-                      ? "border-gold/45 bg-gold/12 text-gold"
-                      : "border-cream/10 bg-cream/5 text-cream-muted hover:text-cream"
-                  }`}
-                >
-                  <Info className="h-4 w-4" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setConfirmDeleteOpen(true)}
-                  title="Move to Trash"
-                  className="rounded-xl border border-rose-muted/28 bg-burgundy-deep/65 p-2 text-rose-soft transition hover:border-rose-muted/50 hover:bg-burgundy active:scale-90"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={onClose}
-                  title="Close viewer (Esc)"
-                  className="ml-0.5 rounded-xl border border-cream/12 bg-cream/8 p-2 text-cream transition hover:bg-cream/14 active:scale-90"
-                >
-                  <X className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-
-            {/* Main Interactive Stage */}
-            <div className="relative flex min-h-0 flex-1 overflow-hidden">
-              <div className="relative flex flex-1 items-center justify-center overflow-hidden p-3 sm:p-7">
-                {hasPrev && (
-                  <button
-                    type="button"
-                    onClick={handlePrev}
-                    aria-label="Previous memory"
-                    className="absolute left-3 top-1/2 z-10 hidden -translate-y-1/2 rounded-full border border-cream/14 bg-black/55 p-3 text-cream-muted backdrop-blur-md transition hover:border-gold/45 hover:text-cream sm:inline-flex"
-                  >
-                    <ChevronLeft className="h-5 w-5" />
-                  </button>
-                )}
-
-                {mediaLoadError ? (
-                  <div className="glass-panel max-w-md rounded-3xl p-8 text-center">
-                    <p className="font-display text-2xl text-cream">
-                      Preview unavailable in this browser
-                    </p>
-                    <p className="mt-2 text-sm text-cream-muted">
-                      Formats like HEIC or certain MOV codecs may not decode inline
-                      outside Safari. The original file is safely preserved in Google Drive.
-                    </p>
-                    <a
-                      href={item.downloadUrl}
-                      className="btn-primary mt-5 inline-flex items-center gap-2 rounded-full px-6 py-2.5 text-sm font-medium"
-                    >
-                      <Download className="h-4 w-4" />
-                      Download Original
-                    </a>
-                  </div>
-                ) : item.mediaType === "video" ? (
-                  <motion.div
-                    key={item.id}
-                    initial={{ opacity: 0, scale: 0.98 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    transition={{ duration: 0.25 }}
-                    className="flex h-full w-full items-center justify-center"
-                  >
-                    <video
-                      src={item.streamUrl}
-                      poster={item.thumbnailUrl}
-                      controls
-                      playsInline
-                      preload="metadata"
-                      onError={() => setMediaLoadError(true)}
-                      className="max-h-full max-w-full rounded-2xl border border-cream/10 bg-black shadow-2xl"
-                    />
-                  </motion.div>
-                ) : (
-                  <AnimatePresence mode="wait">
-                    <motion.img
-                      key={item.id}
-                      src={item.streamUrl}
-                      alt={item.fileName}
-                      drag={!zoomed ? "x" : false}
-                      dragConstraints={{ left: 0, right: 0 }}
-                      dragElastic={0.28}
-                      onDragEnd={handleDragEnd}
-                      onDoubleClick={() => setZoomed((z) => !z)}
-                      onError={() => setMediaLoadError(true)}
-                      initial={{ opacity: 0, scale: 0.97 }}
-                      animate={{
-                        opacity: 1,
-                        scale: zoomed ? 1.95 : 1,
-                      }}
-                      exit={{ opacity: 0, scale: 0.97 }}
-                      transition={{ duration: 0.26, ease: [0.22, 1, 0.36, 1] }}
-                      className={`max-h-full max-w-full select-none rounded-xl object-contain shadow-2xl ${
-                        zoomed ? "cursor-zoom-out" : "cursor-grab active:cursor-grabbing"
-                      } ${slideshowPlaying && !zoomed ? "ken-burns" : ""}`}
-                    />
-                  </AnimatePresence>
-                )}
-
-                {hasNext && (
-                  <button
-                    type="button"
-                    onClick={handleNext}
-                    aria-label="Next memory"
-                    className="absolute right-3 top-1/2 z-10 hidden -translate-y-1/2 rounded-full border border-cream/14 bg-black/55 p-3 text-cream-muted backdrop-blur-md transition hover:border-gold/45 hover:text-cream sm:inline-flex"
-                  >
-                    <ChevronRight className="h-5 w-5" />
-                  </button>
-                )}
-              </div>
-
-              {/* Metadata Drawer: Bottom sheet on mobile, right rail on desktop */}
-              <AnimatePresence>
-                {showInfo && (
-                  <>
-                    <motion.div
-                      initial={{ opacity: 0 }}
-                      animate={{ opacity: 1 }}
-                      exit={{ opacity: 0 }}
-                      onClick={() => setShowInfo(false)}
-                      className="fixed inset-0 z-20 bg-black/60 backdrop-blur-sm sm:hidden"
-                    />
-                    <motion.aside
-                      initial={{ y: "100%", opacity: 0.6 }}
-                      animate={{ y: 0, opacity: 1 }}
-                      exit={{ y: "100%", opacity: 0 }}
-                      transition={{ type: "spring", stiffness: 360, damping: 34 }}
-                      className="pb-safe fixed inset-x-0 bottom-0 z-30 max-h-[76vh] overflow-y-auto rounded-t-3xl border-t border-gold/25 bg-velvet/96 p-6 backdrop-blur-2xl sm:static sm:z-auto sm:max-h-none sm:w-80 sm:shrink-0 sm:rounded-none sm:border-l sm:border-t-0 sm:border-cream/10"
-                    >
-                      <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-cream/20 sm:hidden" />
-                      <div className="flex items-center justify-between">
-                        <p className="text-[11px] uppercase tracking-[0.2em] text-gold">
-                          Memory Details
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => setShowInfo(false)}
-                          className="rounded-lg p-1 text-stone-warm hover:text-cream sm:hidden"
-                        >
-                          <X className="h-4 w-4" />
-                        </button>
-                      </div>
-
-                      <dl className="mt-5 space-y-4 text-sm">
-                        <div>
-                          <div className="flex items-center justify-between">
-                            <dt className="text-[11px] uppercase tracking-wider text-stone-warm">
-                              File Name
-                            </dt>
-                            {!editingName && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setNameDraft(item.fileName);
-                                  setEditingName(true);
-                                }}
-                                className="inline-flex items-center gap-1 text-[11px] text-gold transition hover:text-gold-soft"
-                              >
-                                <Pencil className="h-3 w-3" /> Rename
-                              </button>
-                            )}
-                          </div>
-                          {editingName ? (
-                            <div className="mt-2 flex items-center gap-1.5">
-                              <input
-                                type="text"
-                                value={nameDraft}
-                                onChange={(e) => setNameDraft(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter") void saveRename();
-                                  if (e.key === "Escape") setEditingName(false);
-                                }}
-                                autoFocus
-                                className="input-editorial min-w-0 flex-1 rounded-lg px-2.5 py-1.5 text-xs"
-                              />
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() => void saveRename()}
-                                className="rounded-lg bg-gold/20 p-1.5 text-gold hover:bg-gold/30"
-                              >
-                                <Check className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          ) : (
-                            <dd className="mt-1 break-all text-cream">{item.fileName}</dd>
-                          )}
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-3">
-                          <div>
-                            <dt className="text-[11px] uppercase tracking-wider text-stone-warm">
-                              File Size
-                            </dt>
-                            <dd className="mt-1 tabular-nums text-cream">
-                              {formatBytes(item.fileSize)}
-                            </dd>
-                          </div>
-                          <div>
-                            <dt className="text-[11px] uppercase tracking-wider text-stone-warm">
-                              Type
-                            </dt>
-                            <dd className="mt-1 capitalize text-cream">{item.mediaType}</dd>
-                          </div>
-                        </div>
-
-                        <div>
-                          <dt className="text-[11px] uppercase tracking-wider text-stone-warm">
-                            Format
-                          </dt>
-                          <dd className="mt-1 font-mono text-xs text-cream-muted">
-                            {item.mimeType}
-                          </dd>
-                        </div>
-
-                        {item.width && item.height && (
-                          <div>
-                            <dt className="text-[11px] uppercase tracking-wider text-stone-warm">
-                              Dimensions
-                            </dt>
-                            <dd className="mt-1 tabular-nums text-cream">
-                              {item.width} × {item.height} px
-                            </dd>
-                          </div>
-                        )}
-
-                        {item.mediaType === "video" && item.durationSeconds && (
-                          <div>
-                            <dt className="text-[11px] uppercase tracking-wider text-stone-warm">
-                              Duration
-                            </dt>
-                            <dd className="mt-1 tabular-nums text-cream">
-                              {formatDuration(item.durationSeconds)}
-                            </dd>
-                          </div>
-                        )}
-
-                        <div>
-                          <dt className="text-[11px] uppercase tracking-wider text-stone-warm">
-                            Uploaded By
-                          </dt>
-                          <dd className="mt-1 text-cream">
-                            {item.uploadedBy.displayName}{" "}
-                            <span className="text-stone-warm">
-                              (@{item.uploadedBy.username})
-                            </span>
-                          </dd>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-3">
-                          <div>
-                            <dt className="text-[11px] uppercase tracking-wider text-stone-warm">
-                              Uploaded
-                            </dt>
-                            <dd className="mt-1 text-xs text-cream">
-                              {formatDate(item.createdAt)}
-                            </dd>
-                          </div>
-                          {item.capturedAt && (
-                            <div>
-                              <dt className="text-[11px] uppercase tracking-wider text-stone-warm">
-                                Captured
-                              </dt>
-                              <dd className="mt-1 text-xs text-cream">
-                                {formatDate(item.capturedAt)}
-                              </dd>
-                            </div>
-                          )}
-                        </div>
-
-                        <div>
-                          <dt className="text-[11px] uppercase tracking-wider text-stone-warm">
-                            Google Drive File ID
-                          </dt>
-                          <dd className="mt-1 break-all rounded-lg border border-cream/8 bg-obsidian/70 px-2.5 py-2 font-mono text-[11px] text-gold-soft/90">
-                            {item.driveFileId}
-                          </dd>
-                        </div>
-                      </dl>
-
-                      <div className="mt-6 space-y-2">
-                        <a
-                          href={item.downloadUrl}
-                          className="btn-primary flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-xs font-medium sm:hidden"
-                        >
-                          <Download className="h-3.5 w-3.5" />
-                          Download Original
-                        </a>
-
-                        {onRemoveFromAlbum && (
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={async () => {
-                              setBusy(true);
-                              try {
-                                await onRemoveFromAlbum(item.id);
-                              } finally {
-                                setBusy(false);
-                              }
-                            }}
-                            className="btn-secondary w-full rounded-xl px-4 py-2.5 text-xs font-medium"
-                          >
-                            Remove from this album
-                          </button>
-                        )}
-                      </div>
-                    </motion.aside>
-                  </>
-                )}
-              </AnimatePresence>
-            </div>
-
-            {/* Bottom Thumbnail Filmstrip Scrubber */}
+          <footer className={cn("shrink-0 pb-[env(safe-area-inset-bottom)]", !chrome && "hidden")}>
             {items.length > 1 && (
-              <div className="pb-safe border-t border-cream/8 bg-obsidian/80 px-3 py-2.5 backdrop-blur-xl">
-                <div
-                  ref={filmstripRef}
-                  className="no-scrollbar mx-auto flex max-w-4xl items-center gap-1.5 overflow-x-auto"
-                >
-                  {items.map((thumb, i) => {
-                    const isActive = thumb.id === item.id;
-                    return (
-                      <button
-                        key={thumb.id}
-                        type="button"
-                        data-thumb-id={thumb.id}
-                        onClick={() => onIndexChange(i)}
-                        aria-label={`View ${thumb.fileName}`}
-                        className={`relative h-11 w-11 shrink-0 overflow-hidden rounded-lg border transition sm:h-12 sm:w-12 ${
-                          isActive
-                            ? "scale-105 border-gold ring-2 ring-gold/35"
-                            : "border-cream/10 opacity-45 hover:opacity-90"
-                        }`}
-                      >
-                        <img
-                          src={thumb.thumbnailUrl}
-                          alt=""
-                          loading="lazy"
-                          className="h-full w-full object-cover"
-                        />
-                        {thumb.mediaType === "video" && (
-                          <Play className="absolute bottom-0.5 right-0.5 h-2.5 w-2.5 fill-cream text-cream drop-shadow" />
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
+              <div className="no-scrollbar mx-auto hidden h-16 max-w-4xl items-center gap-1 overflow-x-auto px-4 sm:flex">
+                {strip.map((thumb) => {
+                  const active = thumb.id === item.id;
+                  return (
+                    <button
+                      key={thumb.id}
+                      type="button"
+                      ref={(el) => {
+                        if (active) el?.scrollIntoView({ inline: "center", block: "nearest" });
+                      }}
+                      aria-label={`View ${displayName(thumb.fileName)}`}
+                      aria-current={active}
+                      onClick={() => onChange(thumb.id)}
+                      className={cn(
+                        "h-11 shrink-0 overflow-hidden rounded-[2px] transition-[width,opacity] duration-300",
+                        active ? "w-14 opacity-100" : "w-8 opacity-45 hover:opacity-90",
+                      )}
+                    >
+                      <img
+                        src={thumb.thumbnailUrl}
+                        alt=""
+                        loading="lazy"
+                        className="size-full object-cover"
+                      />
+                    </button>
+                  );
+                })}
               </div>
             )}
-          </motion.div>
-        )}
-      </AnimatePresence>
+            <div className="flex justify-around px-2 py-1 sm:hidden">{mainActions}</div>
+          </footer>
+        </div>
 
-      <ConfirmDialog
-        open={confirmDeleteOpen}
-        title="Move to Google Drive Trash?"
-        description={`"${item?.fileName ?? "This item"}" will be removed from Our Memories and moved to Google Drive Trash, where it remains recoverable for 30 days.`}
-        confirmLabel="Move to Trash"
-        destructive
-        loading={busy}
-        onConfirm={confirmDelete}
-        onCancel={() => !busy && setConfirmDeleteOpen(false)}
+        {showInfo && (
+          <ViewerInfo
+            key={item.id}
+            item={item}
+            albumId={albumId}
+            albumsVersion={albumsVersion}
+            extraItems={extraItems?.(item) ?? []}
+            onClose={() => setShowInfo(false)}
+            onLeave={onClose}
+          />
+        )}
+      </div>
+
+      <AlbumPicker
+        mediaIds={albumFor}
+        onClose={() => setAlbumFor(null)}
+        onAdded={() => setAlbumsVersion((v) => v + 1)}
       />
-    </>
+      <ConfirmDialog
+        open={confirming}
+        title="Move to Trash?"
+        description={`“${name}” will leave the library for both of you. You can restore it from Trash for 30 days.`}
+        confirmLabel="Move to Trash"
+        loading={busy}
+        onConfirm={() => void confirmTrash()}
+        onCancel={() => setConfirming(false)}
+      />
+    </dialog>
+  );
+}
+
+/**
+ * One memory, sized to its own shape. The grid thumbnail shows at once, a 2048px preview
+ * replaces it, and the original file loads only when someone zooms in.
+ */
+function Slide({
+  item,
+  active = false,
+  fullSize = false,
+}: {
+  item: MediaItem;
+  active?: boolean;
+  fullSize?: boolean;
+}) {
+  const [ratio, setRatio] = useState(item.width && item.height ? item.width / item.height : null);
+  const [previewFailed, setPreviewFailed] = useState(false);
+  const decodable = !/heic|heif/.test(item.mimeType);
+  const isVideo = item.mediaType === "video";
+
+  return (
+    <div className="absolute inset-0 grid place-items-center [container-type:size]">
+      <div
+        data-viewer-media={active ? "" : undefined}
+        className="relative overflow-hidden"
+        style={{
+          aspectRatio: ratio ?? 1,
+          width: `min(100cqw, calc(100cqh * ${ratio ?? 1}))`,
+        }}
+      >
+        <img
+          src={item.thumbnailUrl}
+          alt={active && !isVideo ? displayName(item.fileName) : ""}
+          draggable={false}
+          onLoad={(e) => {
+            if (ratio === null) setRatio(e.currentTarget.naturalWidth / e.currentTarget.naturalHeight);
+          }}
+          className="absolute inset-0 size-full object-cover"
+        />
+        {!isVideo && !(previewFailed && !decodable) && (
+          <img
+            src={previewFailed ? item.streamUrl : `${item.thumbnailUrl}?size=large`}
+            alt=""
+            draggable={false}
+            onError={() => setPreviewFailed(true)}
+            className="absolute inset-0 size-full object-cover"
+          />
+        )}
+        {fullSize && decodable && !isVideo && (
+          <img
+            src={item.streamUrl}
+            alt=""
+            draggable={false}
+            className="absolute inset-0 size-full object-cover"
+          />
+        )}
+        {isVideo && active && <VideoPlayer item={item} />}
+      </div>
+    </div>
   );
 }

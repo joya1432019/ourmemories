@@ -1,39 +1,13 @@
-import { requirePageSession } from "@/lib/auth";
-import { listAlbumsWithStats, listMediaItems } from "@/lib/media-queries";
-import { MediaLibraryClient } from "@/components/MediaLibraryClient";
+import { renderLibrary } from "@/lib/library-page";
 
 export const dynamic = "force-dynamic";
+export const metadata = { title: "Videos" };
 
 export default async function VideosPage({
   searchParams,
 }: {
-  searchParams: Promise<{ search?: string }>;
+  searchParams: Promise<{ search?: string | string[] }>;
 }) {
-  const session = await requirePageSession();
-  const params = await searchParams;
-  const initialSearch = params.search?.trim() ?? "";
-
-  const [media, albums] = await Promise.all([
-    listMediaItems({
-      userId: session.userId,
-      type: "video",
-      search: initialSearch || undefined,
-      page: 1,
-      limit: 24,
-    }),
-    listAlbumsWithStats(),
-  ]);
-
-  return (
-    <MediaLibraryClient
-      mediaType="video"
-      title="Video Library"
-      subtitle="Private Range-streamed HD films"
-      initialItems={media.items}
-      initialTotal={media.total}
-      initialHasMore={media.hasMore}
-      albums={albums}
-      initialSearch={initialSearch}
-    />
-  );
+  const { search } = await searchParams;
+  return renderLibrary("video", typeof search === "string" ? search.trim() : "");
 }
