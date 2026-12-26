@@ -9,7 +9,7 @@ export function EntryScene({ children }: { children: React.ReactNode }) {
           src="/images/hero-backdrop.jpg"
           alt=""
           fetchPriority="high"
-          className="slow-drift size-full object-cover object-[74%_center] sm:object-center"
+          className="slow-drift size-full object-cover object-[76%_62%] sm:object-[center_60%]"
         />
         <div className="absolute inset-0 bg-linear-to-t from-[#0d0914]/90 via-[#150d24]/38 to-[#120b20]/28 md:bg-linear-to-r md:from-[#0d0914]/84 md:via-[#150d24]/34 md:to-transparent" />
       </div>
