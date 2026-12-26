@@ -1,0 +1,136 @@
+@import "tailwindcss";
+
+@theme inline {
+  --color-obsidian: #070506;
+  --color-void: #0d090b;
+  --color-velvet: #140e11;
+  --color-velvet-elevated: #1c1317;
+  --color-burgundy-deep: #2a0d15;
+  --color-burgundy: #541726;
+  --color-burgundy-glow: #782237;
+  --color-rose-muted: #b97d89;
+  --color-rose-soft: #d4a3ad;
+  --color-cream: #f6efe8;
+  --color-cream-muted: #cbbfb6;
+  --color-stone-warm: #8e7e78;
+  --color-gold: #c9a96e;
+  --color-gold-soft: #e2c896;
+
+  --font-sans: var(--font-plus-jakarta), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-cormorant), Georgia, serif;
+}
+
+:root {
+  color-scheme: dark;
+  --border-subtle: rgba(246, 239, 232, 0.085);
+  --border-strong: rgba(246, 239, 232, 0.16);
+  --border-gold: rgba(201, 169, 110, 0.3);
+}
+
+html {
+  background-color: #070506;
+  color: #f6efe8;
+  scroll-behavior: smooth;
+}
+
+body {
+  background-color: #070506;
+  color: #f6efe8;
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  min-height: 100vh;
+  overflow-x: hidden;
+}
+
+/* Subtle luxury ambient backdrop inside authenticated pages */
+.ambient-canvas {
+  background:
+    radial-gradient(ellipse 65% 45% at 82% 8%, rgba(84, 23, 38, 0.24), transparent 65%),
+    radial-gradient(ellipse 50% 40% at 12% 92%, rgba(201, 169, 110, 0.06), transparent 65%),
+    radial-gradient(ellipse 70% 60% at 50% 50%, #0d090b 0%, #070506 100%);
+}
+
+.glass-panel {
+  background: rgba(20, 14, 17, 0.72);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--border-subtle);
+}
+
+.glass-panel-gold {
+  background: rgba(20, 14, 17, 0.78);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid var(--border-gold);
+}
+
+.btn-primary {
+  background: linear-gradient(135deg, #641c2f 0%, #41101d 100%);
+  border: 1px solid rgba(201, 169, 110, 0.36);
+  color: #f6efe8;
+  transition: transform 180ms ease, border-color 180ms ease, filter 180ms ease, box-shadow 180ms ease;
+}
+
+.btn-primary:hover:not(:disabled) {
+  border-color: rgba(226, 200, 150, 0.65);
+  filter: brightness(1.1);
+  box-shadow: 0 10px 30px -10px rgba(120, 34, 55, 0.65);
+}
+
+.btn-primary:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.btn-primary:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.btn-secondary {
+  background: rgba(246, 239, 232, 0.04);
+  border: 1px solid var(--border-subtle);
+  color: #f6efe8;
+  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+
+.btn-secondary:hover:not(:disabled) {
+  background: rgba(246, 239, 232, 0.09);
+  border-color: var(--border-strong);
+}
+
+.input-editorial {
+  background: rgba(13, 9, 11, 0.85);
+  border: 1px solid var(--border-subtle);
+  color: #f6efe8;
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.input-editorial::placeholder {
+  color: rgba(142, 126, 120, 0.72);
+}
+
+.input-editorial:focus {
+  outline: none;
+  border-color: rgba(201, 169, 110, 0.55);
+  box-shadow: 0 0 0 3px rgba(201, 169, 110, 0.12);
+}
+
+/* Editorial scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #070506;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(201, 169, 110, 0.22);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(201, 169, 110, 0.38);
+}

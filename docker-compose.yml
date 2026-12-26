@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: our-memories-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: our_memories
+      POSTGRES_USER: memories
+      POSTGRES_PASSWORD: memories_local_dev_password
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - our_memories_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U memories -d our_memories"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  our_memories_pgdata:
