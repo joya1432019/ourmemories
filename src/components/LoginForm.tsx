@@ -51,7 +51,8 @@ export function LoginForm() {
   };
 
   return (
-    <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-obsidian px-4 py-12">
+    <div className="relative flex min-h-dvh items-center justify-center overflow-hidden bg-obsidian px-4 py-12">
+      <div className="film-grain" aria-hidden="true" />
       {/* Ambient blurred photography background */}
       <div className="pointer-events-none absolute inset-0">
         <img

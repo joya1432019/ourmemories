@@ -40,7 +40,7 @@ export function ConfirmDialog({
     <AnimatePresence>
       {open && (
         <div
-          className="fixed inset-0 z-[90] flex items-center justify-center p-4"
+          className="fixed inset-0 z-[110] flex items-end justify-center p-0 sm:items-center sm:p-4"
           role="dialog"
           aria-modal="true"
           aria-labelledby="confirm-dialog-title"
@@ -50,22 +50,25 @@ export function ConfirmDialog({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={() => !loading && onCancel()}
-            className="absolute inset-0 bg-black/80 backdrop-blur-sm"
+            className="absolute inset-0 bg-black/78 backdrop-blur-md"
           />
           <motion.div
-            initial={{ opacity: 0, scale: 0.96, y: 8 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 8 }}
-            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-            className="glass-panel-gold relative z-10 w-full max-w-md rounded-2xl p-6 shadow-2xl"
+            initial={{ opacity: 0, y: 40, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 36, scale: 0.98 }}
+            transition={{ type: "spring", stiffness: 380, damping: 34 }}
+            className="glass-panel-gold pb-safe relative z-10 w-full max-w-md rounded-t-3xl p-6 shadow-2xl sm:rounded-3xl"
           >
+            {/* Mobile drag handle indicator */}
+            <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-cream/18 sm:hidden" />
+
             <div className="flex items-start justify-between gap-4">
               <div className="flex items-center gap-3">
                 <div
-                  className={`flex h-10 w-10 items-center justify-center rounded-full border ${
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full border ${
                     destructive
-                      ? "border-rose-muted/35 bg-burgundy/40 text-rose-soft"
-                      : "border-gold/30 bg-gold/10 text-gold"
+                      ? "border-rose-muted/40 bg-burgundy/45 text-rose-soft"
+                      : "border-gold/35 bg-gold/12 text-gold"
                   }`}
                 >
                   <AlertTriangle className="h-5 w-5" />
@@ -92,12 +95,12 @@ export function ConfirmDialog({
               {description}
             </p>
 
-            <div className="mt-6 flex items-center justify-end gap-3">
+            <div className="mt-6 flex flex-col-reverse gap-2.5 sm:flex-row sm:items-center sm:justify-end sm:gap-3">
               <button
                 type="button"
                 onClick={onCancel}
                 disabled={loading}
-                className="btn-secondary rounded-xl px-4 py-2.5 text-sm font-medium"
+                className="btn-secondary rounded-xl px-4 py-3 text-sm font-medium sm:py-2.5"
               >
                 {cancelLabel}
               </button>
@@ -105,7 +108,7 @@ export function ConfirmDialog({
                 type="button"
                 onClick={onConfirm}
                 disabled={loading}
-                className={`rounded-xl px-5 py-2.5 text-sm font-medium transition ${
+                className={`rounded-xl px-5 py-3 text-sm font-medium transition active:scale-[0.98] sm:py-2.5 ${
                   destructive
                     ? "border border-rose-muted/45 bg-burgundy text-cream hover:bg-burgundy-glow"
                     : "btn-primary"

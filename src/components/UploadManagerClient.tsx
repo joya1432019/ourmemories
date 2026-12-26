@@ -18,6 +18,7 @@ import {
   extractMediaMeta,
   uploadChunkWithProgress,
 } from "@/lib/media-client";
+import { useToast } from "./ToastProvider";
 
 type UploadStatus =
   | "queued"
@@ -40,6 +41,7 @@ interface UploadTask {
   error: string | null;
   mediaId: string | null;
   albumId: string | null;
+  previewUrl: string | null;
 }
 
 const DEFAULT_CHUNK_SIZE = 3 * 1024 * 1024;
@@ -57,6 +59,7 @@ export function UploadManagerClient({
   canManageStorage?: boolean;
   ownerEmail?: string | null;
 }) {
+  const { toast } = useToast();
   const [tasks, setTasks] = useState<UploadTask[]>([]);
   const [selectedAlbumId, setSelectedAlbumId] = useState<string>("");
   const [dragging, setDragging] = useState(false);
@@ -218,6 +221,7 @@ export function UploadManagerClient({
           mediaId,
           error: null,
         });
+        toast(`Saved "${task.file.name}" to vault`);
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") {
           patchTask(task.localId, { status: "cancelled", error: "Cancelled by user." });
@@ -234,7 +238,7 @@ export function UploadManagerClient({
         controllersRef.current.delete(task.localId);
       }
     },
-    [patchTask]
+    [patchTask, toast]
   );
 
   const drainQueue = useCallback(() => {
@@ -276,6 +280,7 @@ export function UploadManagerClient({
         error: null,
         mediaId: null,
         albumId: selectedAlbumId || null,
+        previewUrl: isVideo ? null : URL.createObjectURL(file),
       };
     });
 
@@ -302,9 +307,14 @@ export function UploadManagerClient({
   };
 
   const clearCompleted = () => {
-    setTasks((prev) =>
-      prev.filter((t) => t.status !== "completed" && t.status !== "cancelled")
-    );
+    setTasks((prev) => {
+      for (const t of prev) {
+        if ((t.status === "completed" || t.status === "cancelled") && t.previewUrl) {
+          URL.revokeObjectURL(t.previewUrl);
+        }
+      }
+      return prev.filter((t) => t.status !== "completed" && t.status !== "cancelled");
+    });
   };
 
   const completedCount = tasks.filter((t) => t.status === "completed").length;
@@ -454,8 +464,14 @@ export function UploadManagerClient({
               >
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex min-w-0 items-center gap-3.5">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-cream/10 bg-obsidian/70 text-gold">
-                      {task.mediaType === "video" ? (
+                    <div className="relative flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-cream/10 bg-obsidian/70 text-gold">
+                      {task.previewUrl ? (
+                        <img
+                          src={task.previewUrl}
+                          alt=""
+                          className="h-full w-full object-cover"
+                        />
+                      ) : task.mediaType === "video" ? (
                         <Film className="h-5 w-5" />
                       ) : (
                         <ImageIcon className="h-5 w-5" />
@@ -505,11 +521,12 @@ export function UploadManagerClient({
                     {(task.status === "failed" || task.status === "cancelled") && (
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          if (task.previewUrl) URL.revokeObjectURL(task.previewUrl);
                           setTasks((prev) =>
                             prev.filter((t) => t.localId !== task.localId)
-                          )
-                        }
+                          );
+                        }}
                         aria-label="Dismiss"
                         className="rounded-lg p-1.5 text-stone-warm hover:text-cream"
                       >

@@ -6,6 +6,7 @@ import {
   ilike,
   inArray,
   isNull,
+  isNotNull,
   or,
   sql,
 } from "drizzle-orm";
@@ -228,11 +229,41 @@ export async function getDashboardSummary(userId: string) {
     .select({ count: sql<number>`count(*)::int` })
     .from(albums);
 
+  const [trashRow] = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(media)
+    .where(isNotNull(media.deletedAt));
+
+  const uploaderRows = await db
+    .select({
+      userId: users.id,
+      displayName: users.displayName,
+      username: users.username,
+      count: sql<number>`count(${media.id})::int`,
+      bytes: sql<string>`coalesce(sum(${media.fileSize}), 0)::text`,
+    })
+    .from(users)
+    .leftJoin(
+      media,
+      and(eq(media.uploadedBy, users.id), isNull(media.deletedAt))
+    )
+    .groupBy(users.id, users.displayName, users.username)
+    .orderBy(asc(users.createdAt));
+
+  const earliestMilestoneRows = await db
+    .select({
+      title: specialDates.title,
+      date: specialDates.date,
+    })
+    .from(specialDates)
+    .orderBy(asc(specialDates.date))
+    .limit(1);
+
   const recentMedia = await listMediaItems({
     userId,
     type: "all",
     sort: "newest",
-    limit: 8,
+    limit: 12,
     page: 1,
   });
 
@@ -241,7 +272,7 @@ export async function getDashboardSummary(userId: string) {
     type: "all",
     favoritesOnly: true,
     sort: "newest",
-    limit: 6,
+    limit: 8,
     page: 1,
   });
 
@@ -259,16 +290,101 @@ export async function getDashboardSummary(userId: string) {
     .orderBy(desc(activityLogs.createdAt))
     .limit(10);
 
+  // "On This Day" memories captured/uploaded around today's month & day (any year)
+  const now = new Date();
+  const month = now.getMonth() + 1;
+  const day = now.getDate();
+  const onThisDayIds = await db
+    .select({ id: media.id })
+    .from(media)
+    .where(
+      and(
+        isNull(media.deletedAt),
+        sql`EXTRACT(MONTH FROM COALESCE(${media.capturedAt}, ${media.createdAt})) = ${month}`,
+        sql`EXTRACT(DAY FROM COALESCE(${media.capturedAt}, ${media.createdAt})) = ${day}`,
+        sql`EXTRACT(YEAR FROM COALESCE(${media.capturedAt}, ${media.createdAt})) < ${now.getFullYear()}`
+      )
+    )
+    .limit(6);
+
+  let onThisDayItems: MediaItemDTO[] = [];
+  if (onThisDayIds.length > 0) {
+    const ids = onThisDayIds.map((o) => o.id);
+    const otdRows = await db
+      .select({
+        id: media.id,
+        driveFileId: media.driveFileId,
+        fileName: media.fileName,
+        mimeType: media.mimeType,
+        fileSize: media.fileSize,
+        mediaType: media.mediaType,
+        width: media.width,
+        height: media.height,
+        durationSeconds: media.durationSeconds,
+        capturedAt: media.capturedAt,
+        createdAt: media.createdAt,
+        albumId: media.albumId,
+        albumName: albums.name,
+        uploaderId: users.id,
+        uploaderUsername: users.username,
+        uploaderDisplayName: users.displayName,
+      })
+      .from(media)
+      .innerJoin(users, eq(media.uploadedBy, users.id))
+      .leftJoin(albums, eq(media.albumId, albums.id))
+      .where(inArray(media.id, ids))
+      .orderBy(desc(media.createdAt));
+
+    onThisDayItems = otdRows.map((r) => ({
+      id: r.id,
+      driveFileId: r.driveFileId,
+      fileName: r.fileName,
+      mimeType: r.mimeType,
+      fileSize: Number(r.fileSize),
+      mediaType: r.mediaType === "video" ? "video" : "photo",
+      width: r.width,
+      height: r.height,
+      durationSeconds: r.durationSeconds,
+      capturedAt: r.capturedAt ? r.capturedAt.toISOString() : null,
+      createdAt: r.createdAt.toISOString(),
+      albumId: r.albumId,
+      albumName: r.albumName ?? null,
+      uploadedBy: {
+        id: r.uploaderId,
+        username: r.uploaderUsername,
+        displayName: r.uploaderDisplayName,
+      },
+      isFavorite: false,
+      thumbnailUrl: `/api/media/${r.id}/thumbnail`,
+      streamUrl: `/api/media/${r.id}/stream`,
+      downloadUrl: `/api/media/${r.id}/download`,
+    }));
+  }
+
+  const milestone = earliestMilestoneRows[0] ?? null;
+
   return {
     totalPhotos: counts?.totalPhotos ?? 0,
     totalVideos: counts?.totalVideos ?? 0,
     totalBytes: Number(counts?.totalBytes ?? "0"),
     totalAlbums: albumCount?.count ?? 0,
+    trashCount: trashRow?.count ?? 0,
+    uploaderBreakdown: uploaderRows.map((u) => ({
+      userId: u.userId,
+      displayName: u.displayName,
+      username: u.username,
+      count: u.count,
+      bytes: Number(u.bytes),
+    })),
+    primaryMilestone: milestone
+      ? { title: milestone.title, date: milestone.date }
+      : null,
+    onThisDay: onThisDayItems,
     recentMedia: recentMedia.items,
     featuredMedia:
       featuredMedia.items.length > 0
         ? featuredMedia.items
-        : recentMedia.items.slice(0, 4),
+        : recentMedia.items.slice(0, 6),
     recentActivity: recentActivity.map((a) => ({
       id: a.id,
       action: a.action,
@@ -278,6 +394,48 @@ export async function getDashboardSummary(userId: string) {
       actorName: a.userDisplayName ?? "System",
     })),
   };
+}
+
+export async function listTrashedMedia() {
+  const db = getDb();
+  const rows = await db
+    .select({
+      id: media.id,
+      driveFileId: media.driveFileId,
+      fileName: media.fileName,
+      mimeType: media.mimeType,
+      fileSize: media.fileSize,
+      mediaType: media.mediaType,
+      durationSeconds: media.durationSeconds,
+      deletedAt: media.deletedAt,
+      createdAt: media.createdAt,
+      uploaderName: users.displayName,
+    })
+    .from(media)
+    .innerJoin(users, eq(media.uploadedBy, users.id))
+    .where(isNotNull(media.deletedAt))
+    .orderBy(desc(media.deletedAt))
+    .limit(100);
+
+  const now = Date.now();
+  return rows.map((r) => {
+    const deletedMs = r.deletedAt ? r.deletedAt.getTime() : now;
+    const elapsedDays = Math.floor((now - deletedMs) / (24 * 60 * 60 * 1000));
+    return {
+      id: r.id,
+      driveFileId: r.driveFileId,
+      fileName: r.fileName,
+      mimeType: r.mimeType,
+      fileSize: Number(r.fileSize),
+      mediaType: (r.mediaType === "video" ? "video" : "photo") as "photo" | "video",
+      durationSeconds: r.durationSeconds,
+      deletedAt: r.deletedAt ? r.deletedAt.toISOString() : new Date().toISOString(),
+      createdAt: r.createdAt.toISOString(),
+      daysRemaining: Math.max(0, 30 - elapsedDays),
+      uploaderName: r.uploaderName,
+      thumbnailUrl: `/api/media/${r.id}/thumbnail?includeTrashed=1`,
+    };
+  });
 }
 
 export async function listAlbumsWithStats() {

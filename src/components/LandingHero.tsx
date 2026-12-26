@@ -7,10 +7,11 @@ import { BrandMark } from "./BrandMark";
 
 export function LandingHero() {
   return (
-    <div className="relative flex min-h-screen flex-col justify-between overflow-hidden bg-obsidian">
+    <div className="relative flex min-h-dvh flex-col justify-between overflow-hidden bg-obsidian">
+      <div className="film-grain" aria-hidden="true" />
       {/* Full-bleed atmospheric dusk photography */}
       <motion.div
-        initial={{ scale: 1.06, opacity: 0.5 }}
+        initial={{ scale: 1.07, opacity: 0.45 }}
         animate={{ scale: 1, opacity: 1 }}
         transition={{ duration: 1.6, ease: [0.22, 1, 0.36, 1] }}
         className="pointer-events-none absolute inset-0"
@@ -18,7 +19,7 @@ export function LandingHero() {
         <img
           src="/images/hero-backdrop.jpg"
           alt="Dusk silhouette overlooking calm water"
-          className="h-full w-full object-cover object-[72%_center] sm:object-center"
+          className="ken-burns h-full w-full object-cover object-[72%_center] sm:object-center"
         />
         {/* Layered cinematic burgundy & obsidian gradients */}
         <div className="absolute inset-0 bg-gradient-to-r from-[#070506]/92 via-[#0d080a]/62 to-[#070506]/25" />

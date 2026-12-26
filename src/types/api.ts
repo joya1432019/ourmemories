@@ -82,3 +82,26 @@ export interface ActivityItem {
   createdAt: string;
   actorName: string;
 }
+
+export interface UploaderBreakdownItem {
+  userId: string;
+  displayName: string;
+  username: string;
+  count: number;
+  bytes: number;
+}
+
+export interface TrashedMediaItem {
+  id: string;
+  driveFileId: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  mediaType: "photo" | "video";
+  durationSeconds: number | null;
+  deletedAt: string;
+  createdAt: string;
+  daysRemaining: number;
+  uploaderName: string;
+  thumbnailUrl: string;
+}

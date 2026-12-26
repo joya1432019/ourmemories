@@ -7,6 +7,7 @@ export async function logActivity(params: {
   action:
     | "upload"
     | "delete"
+    | "restore"
     | "album_create"
     | "album_update"
     | "album_delete"

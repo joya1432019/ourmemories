@@ -826,3 +826,17 @@ export async function trashDriveFile(driveFileId: string): Promise<void> {
     })
   );
 }
+
+/**
+ * Restores a file from Google Drive Trash back into OUR_MEMORIES_STORAGE.
+ */
+export async function restoreDriveFile(driveFileId: string): Promise<void> {
+  const { drive } = await getAuthenticatedDriveContext();
+  await withDriveRetry("file.restore", () =>
+    drive.files.update({
+      fileId: driveFileId,
+      requestBody: { trashed: false },
+      fields: "id,trashed",
+    })
+  );
+}

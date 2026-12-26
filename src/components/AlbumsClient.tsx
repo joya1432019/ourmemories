@@ -148,7 +148,7 @@ export function AlbumsClient({ initialAlbums }: { initialAlbums: AlbumSummary[] 
       <AnimatePresence>
         {showCreate && (
           <div
-            className="fixed inset-0 z-[80] flex items-center justify-center p-4"
+            className="fixed inset-0 z-[100] flex items-end justify-center p-0 sm:items-center sm:p-4"
             role="dialog"
             aria-modal="true"
           >
@@ -157,15 +157,17 @@ export function AlbumsClient({ initialAlbums }: { initialAlbums: AlbumSummary[] 
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               onClick={() => !creating && setShowCreate(false)}
-              className="absolute inset-0 bg-black/80 backdrop-blur-sm"
+              className="absolute inset-0 bg-black/80 backdrop-blur-md"
             />
             <motion.form
               onSubmit={handleCreate}
-              initial={{ opacity: 0, scale: 0.96, y: 8 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.96, y: 8 }}
-              className="glass-panel-gold relative z-10 w-full max-w-md rounded-2xl p-6 shadow-2xl"
+              initial={{ opacity: 0, y: 40, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 36, scale: 0.98 }}
+              transition={{ type: "spring", stiffness: 380, damping: 34 }}
+              className="glass-panel-gold pb-safe relative z-10 w-full max-w-md rounded-t-3xl p-6 shadow-2xl sm:rounded-3xl"
             >
+              <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-cream/20 sm:hidden" />
               <div className="flex items-center justify-between">
                 <h2 className="font-display text-2xl text-cream">Create Album</h2>
                 <button

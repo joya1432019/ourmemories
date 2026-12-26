@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import {
@@ -9,6 +10,7 @@ import {
   KeyRound,
   LogOut,
   ShieldCheck,
+  Trash2,
   Unlink,
 } from "lucide-react";
 import type { ClientUser, DriveStatusPayload } from "@/types/api";
@@ -327,14 +329,23 @@ export function SettingsClient({
             </div>
           </dl>
 
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="btn-secondary mt-6 inline-flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-sm text-rose-soft"
-          >
-            <LogOut className="h-4 w-4" />
-            Sign Out of This Device
-          </button>
+          <div className="mt-6 flex flex-col gap-2.5 sm:flex-row">
+            <Link
+              href="/trash"
+              className="btn-secondary inline-flex flex-1 items-center justify-center gap-2 rounded-xl py-2.5 text-sm text-cream"
+            >
+              <Trash2 className="h-4 w-4 text-gold" />
+              Trash &amp; Recovery
+            </Link>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="btn-secondary inline-flex flex-1 items-center justify-center gap-2 rounded-xl py-2.5 text-sm text-rose-soft"
+            >
+              <LogOut className="h-4 w-4" />
+              Sign Out
+            </button>
+          </div>
         </section>
 
         {/* Change Password */}

@@ -22,28 +22,45 @@ export async function GET(
     return NextResponse.json({ error: "Invalid media ID." }, { status: 400 });
   }
 
+  const url = new URL(req.url);
+  const includeTrashed = url.searchParams.get("includeTrashed") === "1";
+
   try {
     const db = getDb();
+    const whereClause = includeTrashed
+      ? eq(media.id, id)
+      : and(eq(media.id, id), isNull(media.deletedAt));
+
     const [row] = await db
       .select({
+        id: media.id,
         driveFileId: media.driveFileId,
         driveThumbnailFileId: media.driveThumbnailFileId,
         mediaType: media.mediaType,
         mimeType: media.mimeType,
+        deletedAt: media.deletedAt,
       })
       .from(media)
-      .where(and(eq(media.id, id), isNull(media.deletedAt)))
+      .where(whereClause)
       .limit(1);
 
     if (!row) {
       return NextResponse.json({ error: "Media not found." }, { status: 404 });
     }
 
-    const baseHeaders = {
-      "Cache-Control": "private, max-age=0, must-revalidate",
+    // Auth-gated ETag: repeat scrolls return instant 304 without re-fetching Drive bytes,
+    // while logged-out requests ALWAYS hit requireApiSession above and receive 401.
+    const etag = `"om-thumb-${row.id}-${row.driveThumbnailFileId ?? "raw"}-${row.deletedAt ? "t" : "a"}"`;
+    const baseHeaders: Record<string, string> = {
+      "Cache-Control": "private, no-cache, must-revalidate",
       Vary: "Cookie",
+      ETag: etag,
       "X-Content-Type-Options": "nosniff",
     };
+
+    if (req.headers.get("if-none-match") === etag) {
+      return new Response(null, { status: 304, headers: baseHeaders });
+    }
 
     // 1. Prefer dedicated private thumbnail stored in Thumbnails/ folder
     if (row.driveThumbnailFileId) {
@@ -89,7 +106,7 @@ export async function GET(
       }
     }
 
-    // 4. Minimal neutral SVG placeholder for videos/HEIC awaiting Drive thumbnail processing
+    // 4. Minimal neutral SVG placeholder for videos/HEIC awaiting thumbnail processing
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="320" viewBox="0 0 480 320"><rect width="480" height="320" fill="#140f11"/><circle cx="240" cy="160" r="28" fill="none" stroke="#c9a96e" stroke-opacity="0.45" stroke-width="1.5"/><polygon points="233,147 254,160 233,173" fill="#c9a96e" fill-opacity="0.65"/></svg>`;
     return new Response(svg, {
       status: 200,
