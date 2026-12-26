@@ -1,24 +1,26 @@
 @import "tailwindcss";
 
 /*
- * Colour comes from dusk over water: near-black, the ivory of the last light, the champagne
- * line at the horizon, and wine for the sky above it. Every token carries both themes through
- * light-dark(). They are declared again on .on-dark (the viewer, photo overlays) because the build
- * compiles light-dark() to variables that resolve where they are declared.
+ * Luxury purple twilight palette: velvet midnight-plum canvas, pearl-lavender ink,
+ * luminous amethyst accent, and soft orchid-magenta for destructive actions.
+ * Every token carries both themes through light-dark(). They are re-declared on .on-dark
+ * (entry scenes, viewer, photo overlays) so variables resolve locally.
  */
 :root,
 .on-dark {
-  --canvas: light-dark(#faf8f5, #0f0d0d);
-  --surface: light-dark(#f1ede7, #191616);
-  --raised: light-dark(#ffffff, #221e1d);
-  --ink: light-dark(#1d1917, #f3ece2);
-  --ink-2: light-dark(#5b524d, #bdb2a8);
-  --ink-3: light-dark(#756b65, #93887f);
-  --line: light-dark(rgb(29 25 23 / 0.12), rgb(243 236 226 / 0.1));
-  --champagne: light-dark(#85642f, #dcc08f);
-  --wine: light-dark(#7d2539, #8a2d43);
-  --wine-ink: light-dark(#9a2a44, #eaa3b0);
-  --on-wine: #fcf2eb;
+  --canvas: light-dark(#faf7ff, #0d0914);
+  --surface: light-dark(#f1ebfa, #171122);
+  --raised: light-dark(#ffffff, #221931);
+  --ink: light-dark(#1e1430, #f5f0ff);
+  --ink-2: light-dark(#564572, #c6badb);
+  --ink-3: light-dark(#746291, #9888b3);
+  --line: light-dark(rgb(30 20 48 / 0.12), rgb(233 220 255 / 0.12));
+  --champagne: light-dark(#6d28d9, #c4a1ff);
+  --wine: light-dark(#9d1760, #a62c6f);
+  --wine-ink: light-dark(#9d1760, #f0abdc);
+  --on-wine: #fdf4ff;
+  --accent-start: #8b5cf6;
+  --accent-end: #6d28d9;
 }
 
 @theme inline {
@@ -62,6 +64,10 @@ html:has(dialog[open]) {
 @layer base {
   body {
     background-color: var(--canvas);
+    background-image:
+      radial-gradient(ellipse 65% 45% at 88% 0%, rgb(139 92 246 / 0.16), transparent 65%),
+      radial-gradient(ellipse 55% 40% at 8% 100%, rgb(168 85 247 / 0.11), transparent 65%);
+    background-attachment: fixed;
     color: var(--ink);
     font-family: var(--font-sans);
     font-size: 0.9375rem;
@@ -143,11 +149,17 @@ html:has(dialog[open]) {
     cursor: not-allowed;
   }
   .btn-primary {
-    background: var(--ink);
-    color: var(--canvas);
+    background: linear-gradient(135deg, var(--accent-start) 0%, var(--accent-end) 100%);
+    color: #ffffff;
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.22),
+      0 10px 26px -10px rgb(124 58 237 / 0.65);
   }
   .btn-primary:hover:not(:disabled) {
-    background: color-mix(in oklab, var(--ink) 86%, var(--champagne));
+    filter: brightness(1.08);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.28),
+      0 14px 32px -10px rgb(139 92 246 / 0.78);
   }
   .btn-quiet {
     background: color-mix(in oklab, var(--ink) 8%, transparent);

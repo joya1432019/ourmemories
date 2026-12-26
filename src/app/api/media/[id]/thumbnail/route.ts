@@ -122,7 +122,7 @@ export async function GET(
     }
 
     // 4. Minimal neutral SVG placeholder for videos/HEIC awaiting thumbnail processing
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="320" viewBox="0 0 480 320"><rect width="480" height="320" fill="#140f11"/><circle cx="240" cy="160" r="28" fill="none" stroke="#c9a96e" stroke-opacity="0.45" stroke-width="1.5"/><polygon points="233,147 254,160 233,173" fill="#c9a96e" fill-opacity="0.65"/></svg>`;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="320" viewBox="0 0 480 320"><rect width="480" height="320" fill="#171122"/><circle cx="240" cy="160" r="28" fill="none" stroke="#c4a1ff" stroke-opacity="0.55" stroke-width="1.5"/><polygon points="233,147 254,160 233,173" fill="#c4a1ff" fill-opacity="0.72"/></svg>`;
     return new Response(svg, {
       status: 200,
       headers: {

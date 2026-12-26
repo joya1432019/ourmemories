@@ -252,7 +252,7 @@ function DropAnywhere() {
 
   return (
     over && (
-      <div className="on-dark page-in pointer-events-none fixed inset-0 z-[60] grid place-items-center bg-[#0f0d0d]/88 text-ink">
+      <div className="on-dark page-in pointer-events-none fixed inset-0 z-[60] grid place-items-center bg-[#0d0914]/88 text-ink">
         <p className="t-title">{pageAlbum ? "Drop to add to this album" : "Drop to add to our memories"}</p>
       </div>
     )

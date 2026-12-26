@@ -1,17 +1,17 @@
 import { BrandMark } from "./BrandMark";
 
-/** The dusk photograph behind the two pages anyone can see without signing in. */
+/** The luminous purple twilight photograph behind the landing and sign-in pages. */
 export function EntryScene({ children }: { children: React.ReactNode }) {
   return (
-    <div className="on-dark relative isolate flex min-h-dvh flex-col overflow-hidden bg-[#0f0d0d] text-ink">
+    <div className="on-dark relative isolate flex min-h-dvh flex-col overflow-hidden bg-[#0d0914] text-ink">
       <div className="absolute inset-0 -z-10">
         <img
           src="/images/hero-backdrop.jpg"
           alt=""
           fetchPriority="high"
-          className="slow-drift size-full object-cover object-[72%_center] sm:object-center"
+          className="slow-drift size-full object-cover object-[74%_center] sm:object-center"
         />
-        <div className="absolute inset-0 bg-linear-to-t from-[#0f0d0d] via-[#0f0d0d]/35 to-[#0f0d0d]/30 md:bg-linear-to-r md:from-[#0f0d0d]/95 md:via-[#0f0d0d]/45 md:to-transparent" />
+        <div className="absolute inset-0 bg-linear-to-t from-[#0d0914]/90 via-[#150d24]/38 to-[#120b20]/28 md:bg-linear-to-r md:from-[#0d0914]/84 md:via-[#150d24]/34 md:to-transparent" />
       </div>
       <p className="flex items-center gap-3 px-6 pt-[max(1.75rem,env(safe-area-inset-top))] font-serif text-xl tracking-tight sm:px-12 sm:pt-10">
         <BrandMark />

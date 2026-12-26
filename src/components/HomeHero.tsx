@@ -29,7 +29,7 @@ export function HomeHero({
   return (
     <section
       data-media-id={item.id}
-      className="on-dark relative isolate flex min-h-[34rem] flex-col justify-end overflow-hidden bg-[#0f0d0d] text-ink sm:h-[82dvh] sm:max-h-[56rem]"
+      className="on-dark relative isolate flex min-h-[34rem] flex-col justify-end overflow-hidden bg-[#0d0914] text-ink sm:h-[82dvh] sm:max-h-[56rem]"
     >
       <AnimatePresence initial={false}>
         <motion.div
@@ -47,7 +47,7 @@ export function HomeHero({
             fetchPriority="high"
             className="absolute inset-0 size-full object-cover object-[50%_38%]"
           />
-          <div className="absolute inset-0 bg-linear-to-t from-[#0f0d0d]/92 via-[#0f0d0d]/25 via-55% to-[#0f0d0d]/20" />
+          <div className="absolute inset-0 bg-linear-to-t from-[#0d0914]/92 via-[#150d24]/28 via-55% to-[#150d24]/20" />
         </motion.div>
       </AnimatePresence>
 

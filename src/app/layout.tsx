@@ -16,7 +16,7 @@ const geist = Geist({
 });
 
 export const viewport: Viewport = {
-  themeColor: "#0f0d0d",
+  themeColor: "#0d0914",
   viewportFit: "cover",
 };
 
