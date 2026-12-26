@@ -6,16 +6,13 @@ import { useState, type FormEvent } from "react";
 import {
   CheckCircle2,
   Cloud,
-  FolderLock,
   KeyRound,
   LogOut,
   ShieldCheck,
   Trash2,
-  Unlink,
 } from "lucide-react";
 import type { ClientUser, DriveStatusPayload } from "@/types/api";
 import { formatBytes, formatDate } from "@/lib/format";
-import { ConfirmDialog } from "./ConfirmDialog";
 
 const OAUTH_MESSAGES: Record<string, { tone: "ok" | "err"; text: string }> = {
   connected: {
@@ -55,7 +52,7 @@ export function SettingsClient({
   driveCallbackFlag: string | null;
 }) {
   const router = useRouter();
-  const [driveStatus, setDriveStatus] = useState(initialDriveStatus);
+  const [driveStatus] = useState(initialDriveStatus);
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [signOutOthers, setSignOutOthers] = useState(true);
@@ -63,8 +60,6 @@ export function SettingsClient({
   const [pwMsg, setPwMsg] = useState<{ tone: "ok" | "err"; text: string } | null>(
     null
   );
-  const [disconnectOpen, setDisconnectOpen] = useState(false);
-  const [disconnecting, setDisconnecting] = useState(false);
 
   const callbackNotice = driveCallbackFlag
     ? OAUTH_MESSAGES[driveCallbackFlag] ?? null
@@ -104,25 +99,6 @@ export function SettingsClient({
       });
     } finally {
       setPwBusy(false);
-    }
-  };
-
-  const handleDisconnect = async () => {
-    setDisconnecting(true);
-    try {
-      const res = await fetch("/api/drive/disconnect", { method: "POST" });
-      if (res.ok) {
-        setDriveStatus((prev) => ({
-          ...prev,
-          connected: false,
-          accountEmail: null,
-          quota: null,
-          folders: null,
-        }));
-      }
-    } finally {
-      setDisconnecting(false);
-      setDisconnectOpen(false);
     }
   };
 
@@ -184,25 +160,13 @@ export function SettingsClient({
                 </span>
               </div>
               <p className="mt-1 text-sm text-cream-muted">
-                Single shared vault (<code className="font-mono text-xs text-cream">OUR_MEMORIES_STORAGE</code>) used by both accounts via least-privilege{" "}
-                <code className="font-mono text-xs text-gold-soft">drive.file</code> scope.
+                Private shared cloud vault managed automatically for both accounts.
               </p>
-              {driveStatus.accountEmail ? (
-                <p className="mt-2 text-xs text-cream">
-                  Vault owner:{" "}
-                  <span className="font-mono text-gold-soft">
-                    {driveStatus.accountEmail}
-                  </span>{" "}
-                  <span className="text-stone-warm">(shared automatically — no per-user Google login required)</span>
+              {driveStatus.connected && (
+                <p className="mt-2 text-xs text-stone-warm">
+                  Both accounts upload, view, download, and restore from the same encrypted archive.
                 </p>
-              ) : driveStatus.ownerEmail ? (
-                <p className="mt-2 text-xs text-cream-muted">
-                  Designated vault owner:{" "}
-                  <span className="font-mono text-gold-soft">
-                    {driveStatus.ownerEmail}
-                  </span>
-                </p>
-              ) : null}
+              )}
               {!driveStatus.canManageStorage && !driveStatus.connected && (
                 <p className="mt-2 text-xs text-cream-muted">
                   You do not need to connect your personal Google account. Shared uploads activate once the vault owner completes one-time setup.
@@ -214,42 +178,22 @@ export function SettingsClient({
             </div>
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-2">
-            {driveStatus.canManageStorage ? (
-              <>
-                {driveStatus.configured ? (
-                  <a
-                    href="/api/drive/oauth/start"
-                    className="btn-primary rounded-full px-5 py-2.5 text-xs font-medium"
-                  >
-                    {driveStatus.connected
-                      ? "Reconnect Owner Vault"
-                      : "Authorize Shared Vault (One-Time)"}
-                  </a>
-                ) : (
-                  <span className="rounded-full border border-cream/10 px-4 py-2 text-xs text-stone-warm">
-                    Set GOOGLE_CLIENT_ID &amp; SECRET
-                  </span>
-                )}
-                {driveStatus.connected && (
-                  <button
-                    type="button"
-                    onClick={() => setDisconnectOpen(true)}
-                    className="btn-secondary inline-flex items-center gap-1.5 rounded-full px-4 py-2.5 text-xs text-rose-soft"
-                  >
-                    <Unlink className="h-3.5 w-3.5" />
-                    Disconnect
-                  </button>
-                )}
-              </>
-            ) : (
-              <span className="rounded-full border border-cream/10 px-4 py-2 text-xs text-cream-muted">
-                {driveStatus.connected
-                  ? "Shared storage active"
-                  : "Managed by vault owner"}
-              </span>
-            )}
-          </div>
+          {!driveStatus.connected && driveStatus.canManageStorage && (
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {driveStatus.configured ? (
+                <a
+                  href="/api/drive/oauth/start"
+                  className="btn-primary rounded-full px-5 py-2.5 text-xs font-medium"
+                >
+                  Authorize Shared Vault
+                </a>
+              ) : (
+                <span className="rounded-full border border-cream/10 px-4 py-2 text-xs text-stone-warm">
+                  Set GOOGLE_CLIENT_ID &amp; SECRET
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Quota Bar */}
@@ -276,32 +220,6 @@ export function SettingsClient({
                 />
               </div>
             )}
-          </div>
-        )}
-
-        {/* Provisioned Private Folder IDs */}
-        {driveStatus.folders && (
-          <div className="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
-            {[
-              { label: "Root", id: driveStatus.folders.rootFolderId },
-              { label: "Photos", id: driveStatus.folders.photosFolderId },
-              { label: "Videos", id: driveStatus.folders.videosFolderId },
-              { label: "Albums", id: driveStatus.folders.albumsFolderId },
-              { label: "Thumbnails", id: driveStatus.folders.thumbnailsFolderId },
-            ].map((f) => (
-              <div
-                key={f.label}
-                className="rounded-xl border border-cream/8 bg-obsidian/50 px-3 py-2.5"
-              >
-                <p className="flex items-center gap-1 text-[10px] uppercase tracking-wider text-stone-warm">
-                  <FolderLock className="h-3 w-3 text-gold/75" />
-                  {f.label}
-                </p>
-                <p className="mt-1 truncate font-mono text-[11px] text-cream-muted">
-                  {f.id}
-                </p>
-              </div>
-            ))}
           </div>
         )}
       </section>
@@ -440,17 +358,6 @@ export function SettingsClient({
           </div>
         </div>
       </section>
-
-      <ConfirmDialog
-        open={disconnectOpen}
-        title="Disconnect Google Drive?"
-        description="This revokes and removes the stored OAuth credentials from PostgreSQL. Your files in Google Drive and metadata records remain untouched."
-        confirmLabel="Disconnect"
-        destructive
-        loading={disconnecting}
-        onConfirm={handleDisconnect}
-        onCancel={() => !disconnecting && setDisconnectOpen(false)}
-      />
     </div>
   );
 }
